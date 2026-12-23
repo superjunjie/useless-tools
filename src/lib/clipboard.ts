@@ -1,0 +1,227 @@
+import type {
+  CategoryCounts,
+  CategoryKey,
+  ClipboardItem,
+  ClipboardKind,
+  ClipboardPage,
+  PageQuery,
+} from "../types";
+
+export const PAGE_SIZE = 6;
+
+export function emptyCounts(): CategoryCounts {
+  return { all: 0, text: 0, link: 0, image: 0, document: 0, favorite: 0 };
+}
+
+export function buildCounts(items: ClipboardItem[]): CategoryCounts {
+  const counts = emptyCounts();
+  counts.all = items.length;
+  for (const item of items) {
+    counts[item.kind] += 1;
+    if (item.favorite) counts.favorite += 1;
+  }
+  return counts;
+}
+
+export function matchesCategory(item: ClipboardItem, category: CategoryKey): boolean {
+  if (category === "all") return true;
+  if (category === "favorite") return item.favorite;
+  return item.kind === category;
+}
+
+function matchesQuery(item: ClipboardItem, query: string): boolean {
+  if (!query) return true;
+  const haystack = [item.content, item.title ?? "", item.favoriteName ?? ""]
+    .join("\n")
+    .toLocaleLowerCase();
+  return haystack.includes(query);
+}
+
+export function buildPage(items: ClipboardItem[], queryParams: PageQuery): ClipboardPage {
+  const counts = buildCounts(items);
+  const normalizedQuery = queryParams.query.trim().toLocaleLowerCase();
+  const filtered = items.filter(
+    (item) =>
+      matchesCategory(item, queryParams.category) && matchesQuery(item, normalizedQuery),
+  );
+  const pageSize = Math.max(1, queryParams.pageSize);
+  const total = filtered.length;
+  const totalPages = Math.max(1, Math.ceil(total / pageSize));
+  const page = Math.min(Math.max(1, queryParams.page), totalPages);
+  const start = (page - 1) * pageSize;
+
+  return {
+    items: filtered.slice(start, start + pageSize).map((item) => ({ ...item })),
+    total,
+    page,
+    pageSize,
+    totalPages,
+    counts,
+  };
+}
+
+export function buildPageNumbers(current: number, total: number): Array<number | "ellipsis"> {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, index) => index + 1);
+  }
+
+  const pages = new Set<number>([1, total, current - 1, current, current + 1]);
+  const sorted = [...pages]
+    .filter((page) => page >= 1 && page <= total)
+    .sort((a, b) => a - b);
+  const result: Array<number | "ellipsis"> = [];
+
+  for (const page of sorted) {
+    const previous = result[result.length - 1];
+    if (typeof previous === "number" && page - previous > 1) {
+      result.push("ellipsis");
+    }
+    result.push(page);
+  }
+  return result;
+}
+
+export function normalizeLink(raw: string): string | null {
+  const value = raw.trim();
+  if (!value || /\s/.test(value)) return null;
+  const lower = value.toLocaleLowerCase();
+  if (lower.startsWith("http://") || lower.startsWith("https://")) return value;
+  if (lower.startsWith("www.") && value.length > 4) return `https://${value}`;
+  return null;
+}
+
+export interface LinkInfo {
+  href: string;
+  host: string;
+  pathLabel: string;
+}
+
+export function getLinkInfo(raw: string): LinkInfo | null {
+  const href = normalizeLink(raw);
+  if (!href) return null;
+  try {
+    const url = new URL(href);
+    let pathLabel = `${url.pathname}${url.search}`;
+    if (pathLabel === "/") pathLabel = "";
+    try {
+      pathLabel = decodeURIComponent(pathLabel);
+    } catch {
+      // Keep the encoded path if it contains a malformed escape sequence.
+    }
+    return {
+      href,
+      host: url.hostname.replace(/^www\./i, ""),
+      pathLabel: pathLabel.replace(/\/$/, ""),
+    };
+  } catch {
+    return null;
+  }
+}
+
+export function fileNameFromPath(path: string): string {
+  const normalized = path.trim().replace(/[\\/]+$/, "");
+  const chunks = normalized.split(/[\\/]/);
+  return chunks[chunks.length - 1] || normalized;
+}
+
+export function folderFromPath(path: string): string {
+  const normalized = path.trim().replace(/[\\/]+$/, "");
+  const index = Math.max(normalized.lastIndexOf("/"), normalized.lastIndexOf("\\"));
+  if (index <= 0) return "";
+  return normalized.slice(0, index);
+}
+
+export function getDocumentPaths(item: ClipboardItem): string[] {
+  if (item.kind !== "document") return [];
+  return item.content
+    .split(/\r?\n/)
+    .map((path) => path.trim())
+    .filter(Boolean);
+}
+
+export function truncateText(value: string, maxLength: number): string {
+  const clean = value.replace(/\s+/g, " ").trim();
+  if (clean.length <= maxLength) return clean;
+  return `${clean.slice(0, Math.max(1, maxLength - 1)).trimEnd()}…`;
+}
+
+export function deriveFavoriteName(item: ClipboardItem): string {
+  if (item.favoriteName?.trim()) return item.favoriteName.trim();
+
+  switch (item.kind) {
+    case "link": {
+      const info = getLinkInfo(item.content);
+      return info ? truncateText(info.host, 24) : truncateText(item.content, 20);
+    }
+    case "image": {
+      if (item.imageWidth && item.imageHeight) {
+        return `图片 · ${item.imageWidth} × ${item.imageHeight}`;
+      }
+      return "剪贴板图片";
+    }
+    case "document": {
+      const paths = getDocumentPaths(item);
+      if (paths.length > 1) return `${truncateText(fileNameFromPath(paths[0]), 18)} 等 ${paths.length} 个文件`;
+      return truncateText(fileNameFromPath(paths[0] ?? item.title ?? "文档"), 26);
+    }
+    default:
+      return truncateText(item.content.split(/\r?\n/).find((line) => line.trim()) ?? "", 17) || "未命名收藏";
+  }
+}
+
+export function excerptForItem(item: ClipboardItem): string {
+  if (item.kind === "link") {
+    const info = getLinkInfo(item.content);
+    return info ? `${info.host}${info.pathLabel}` : item.content;
+  }
+  if (item.kind === "image") {
+    if (item.imageWidth && item.imageHeight) {
+      return `图片 · ${item.imageWidth} × ${item.imageHeight} px`;
+    }
+    return "剪贴板图片";
+  }
+  if (item.kind === "document") {
+    return getDocumentPaths(item).map(fileNameFromPath).join("、");
+  }
+  return truncateText(item.content, 42);
+}
+
+export function padNumber(value: number): string {
+  return value.toString().padStart(2, "0");
+}
+
+export function formatClock(timestamp: number): string {
+  const date = new Date(timestamp);
+  return `${padNumber(date.getHours())}:${padNumber(date.getMinutes())}`;
+}
+
+export function relativeTime(timestamp: number, now = Date.now()): string {
+  const date = new Date(timestamp);
+  const current = new Date(now);
+  const diff = Math.max(0, now - timestamp);
+  if (diff < 45_000) return "刚刚";
+  if (diff < 3_600_000) return `${Math.max(1, Math.round(diff / 60_000))} 分钟前`;
+
+  const startOfToday = new Date(current.getFullYear(), current.getMonth(), current.getDate()).getTime();
+  const startOfDate = new Date(date.getFullYear(), date.getMonth(), date.getDate()).getTime();
+  const dayDiff = Math.round((startOfToday - startOfDate) / 86_400_000);
+
+  if (dayDiff === 0) return `今天 ${formatClock(timestamp)}`;
+  if (dayDiff === 1) return `昨天 ${formatClock(timestamp)}`;
+  if (date.getFullYear() === current.getFullYear()) {
+    return `${date.getMonth() + 1}月${date.getDate()}日`;
+  }
+  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日`;
+}
+
+export function fullTimestamp(timestamp: number): string {
+  const date = new Date(timestamp);
+  return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${formatClock(timestamp)}`;
+}
+
+export const KIND_LABELS: Record<ClipboardKind, string> = {
+  text: "文本",
+  link: "链接",
+  image: "图片",
+  document: "文档",
+};

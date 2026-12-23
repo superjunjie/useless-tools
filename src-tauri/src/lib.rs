@@ -1,0 +1,1066 @@
+use std::{
+    collections::hash_map::DefaultHasher,
+    fs,
+    hash::{Hash, Hasher},
+    path::{Path, PathBuf},
+    process::Command,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    thread,
+    time::{Duration, SystemTime, UNIX_EPOCH},
+};
+
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use clipboard_rs::{
+    common::RustImage, Clipboard, ClipboardContext, ClipboardHandler, ClipboardWatcher,
+    ClipboardWatcherContext, RustImageData,
+};
+use serde::{Deserialize, Serialize};
+use tauri::{AppHandle, Emitter, Manager, State};
+
+const HISTORY_FILE: &str = "clipboard_history.json";
+const IMAGES_DIR: &str = "clipboard-images";
+const HISTORY_LIMIT: usize = 1000;
+const MAX_PAGE_SIZE: u32 = 50;
+const CLIPBOARD_UPDATED_EVENT: &str = "clipboard-updated";
+const DEFAULT_SOURCE: &str = "系统剪贴板";
+
+static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ClipboardItem {
+    id: String,
+    kind: String,
+    content: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default = "default_source")]
+    source: String,
+    created_at: i64,
+    #[serde(default)]
+    favorite: bool,
+    #[serde(default)]
+    favorite_name: Option<String>,
+    #[serde(default)]
+    image_path: Option<String>,
+    #[serde(default)]
+    image_width: Option<u32>,
+    #[serde(default)]
+    image_height: Option<u32>,
+    #[serde(default)]
+    file_count: Option<u32>,
+    #[serde(default)]
+    content_hash: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    image_data: Option<String>,
+}
+
+fn default_source() -> String {
+    DEFAULT_SOURCE.to_string()
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CategoryCounts {
+    all: u32,
+    text: u32,
+    link: u32,
+    image: u32,
+    document: u32,
+    favorite: u32,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ClipboardPage {
+    items: Vec<ClipboardItem>,
+    total: u32,
+    page: u32,
+    page_size: u32,
+    total_pages: u32,
+    counts: CategoryCounts,
+}
+
+struct HistoryStore {
+    items: Vec<ClipboardItem>,
+    data_dir: PathBuf,
+    images_dir: PathBuf,
+}
+
+struct AppState {
+    store: HistoryStore,
+    last_signature: Option<String>,
+    monitoring_enabled: bool,
+}
+
+enum CapturedClipboard {
+    Files(Vec<String>),
+    Image {
+        png: Vec<u8>,
+        width: u32,
+        height: u32,
+    },
+    Text(String),
+}
+
+fn now_ms() -> i64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|duration| duration.as_millis() as i64)
+        .unwrap_or_default()
+}
+
+fn next_id() -> String {
+    let duration = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default();
+    let counter = ID_COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!(
+        "clip-{}-{}-{}",
+        duration.as_millis(),
+        duration.subsec_nanos(),
+        counter
+    )
+}
+
+fn hash_parts(kind: &str, data: &[u8]) -> String {
+    let mut hasher = DefaultHasher::new();
+    kind.hash(&mut hasher);
+    data.hash(&mut hasher);
+    format!("{:016x}", hasher.finish())
+}
+
+fn normalized_link(raw: &str) -> Option<String> {
+    let value = raw.trim();
+    if value.is_empty() || value.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let lower = value.to_ascii_lowercase();
+    if lower.starts_with("http://") || lower.starts_with("https://") {
+        Some(value.to_string())
+    } else if lower.starts_with("www.") && value.len() > 4 {
+        Some(format!("https://{value}"))
+    } else {
+        None
+    }
+}
+
+fn classify_text(text: &str) -> (&'static str, String) {
+    if normalized_link(text).is_some() {
+        ("link", text.trim().to_string())
+    } else {
+        ("text", text.to_string())
+    }
+}
+
+fn file_name_from_path(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .and_then(|name| name.to_str())
+        .filter(|name| !name.is_empty())
+        .map(ToOwned::to_owned)
+        .unwrap_or_else(|| path.to_string())
+}
+
+fn matches_category(item: &ClipboardItem, category: &str) -> bool {
+    match category {
+        "favorite" => item.favorite,
+        "text" | "link" | "image" | "document" => item.kind == category,
+        _ => true,
+    }
+}
+
+fn matches_query(item: &ClipboardItem, query: &str) -> bool {
+    if query.is_empty() {
+        return true;
+    }
+    item.content.to_lowercase().contains(query)
+        || item
+            .title
+            .as_deref()
+            .unwrap_or_default()
+            .to_lowercase()
+            .contains(query)
+        || item
+            .favorite_name
+            .as_deref()
+            .unwrap_or_default()
+            .to_lowercase()
+            .contains(query)
+}
+
+impl HistoryStore {
+    fn load(app: &AppHandle) -> Self {
+        let data_dir = app
+            .path()
+            .app_data_dir()
+            .unwrap_or_else(|_| std::env::temp_dir().join("com.superjunjie.uselesstools"));
+        Self::from_dir(data_dir)
+    }
+
+    fn from_dir(data_dir: PathBuf) -> Self {
+        let images_dir = data_dir.join(IMAGES_DIR);
+        let _ = fs::create_dir_all(&images_dir);
+
+        let mut items: Vec<ClipboardItem> = fs::read_to_string(data_dir.join(HISTORY_FILE))
+            .ok()
+            .and_then(|contents| serde_json::from_str(&contents).ok())
+            .unwrap_or_default();
+
+        for item in &mut items {
+            item.image_data = None;
+            if item.content_hash.is_empty() {
+                item.content_hash = hash_parts(&item.kind, item.content.as_bytes());
+            }
+        }
+        items.sort_by(|left, right| right.created_at.cmp(&left.created_at));
+
+        Self {
+            items,
+            data_dir,
+            images_dir,
+        }
+    }
+
+    fn save(&self) -> Result<(), String> {
+        fs::create_dir_all(&self.data_dir)
+            .map_err(|error| format!("无法创建数据目录：{error}"))?;
+        let serialized = serde_json::to_string_pretty(&self.items)
+            .map_err(|error| format!("无法序列化剪贴板历史：{error}"))?;
+        fs::write(self.data_dir.join(HISTORY_FILE), serialized)
+            .map_err(|error| format!("无法保存剪贴板历史：{error}"))
+    }
+
+    fn remove_image_file(&self, item: &ClipboardItem) {
+        let Some(path) = item.image_path.as_deref() else {
+            return;
+        };
+        let path = Path::new(path);
+        if path.starts_with(&self.images_dir) {
+            let _ = fs::remove_file(path);
+        }
+    }
+
+    fn enforce_limit(&mut self) {
+        let mut overflow = Vec::new();
+        while self.items.len() > HISTORY_LIMIT {
+            if let Some(index) = self.items.iter().rposition(|item| !item.favorite) {
+                overflow.push(self.items.remove(index));
+            } else {
+                break;
+            }
+        }
+        for item in overflow {
+            self.remove_image_file(&item);
+        }
+    }
+
+    fn upsert(&mut self, mut incoming: ClipboardItem) {
+        if let Some(position) = self
+            .items
+            .iter()
+            .position(|item| item.content_hash == incoming.content_hash)
+        {
+            let existing = self.items.remove(position);
+            incoming.id = existing.id;
+            incoming.favorite = existing.favorite;
+            incoming.favorite_name = existing.favorite_name;
+
+            if incoming.kind == "image" {
+                let existing_path_is_valid = existing
+                    .image_path
+                    .as_deref()
+                    .map(|path| Path::new(path).exists())
+                    .unwrap_or(false);
+
+                if existing_path_is_valid {
+                    if let Some(new_path) = incoming.image_path.take() {
+                        let new_path_buf = PathBuf::from(&new_path);
+                        if new_path_buf.starts_with(&self.images_dir)
+                            && Some(new_path.as_str()) != existing.image_path.as_deref()
+                        {
+                            let _ = fs::remove_file(new_path_buf);
+                        }
+                    }
+                    incoming.image_path = existing.image_path;
+                }
+            }
+        }
+
+        self.items.insert(0, incoming);
+        self.enforce_limit();
+    }
+
+    fn counts(&self) -> CategoryCounts {
+        let mut counts = CategoryCounts {
+            all: self.items.len() as u32,
+            text: 0,
+            link: 0,
+            image: 0,
+            document: 0,
+            favorite: 0,
+        };
+        for item in &self.items {
+            match item.kind.as_str() {
+                "text" => counts.text += 1,
+                "link" => counts.link += 1,
+                "image" => counts.image += 1,
+                "document" => counts.document += 1,
+                _ => {}
+            }
+            if item.favorite {
+                counts.favorite += 1;
+            }
+        }
+        counts
+    }
+
+    fn clear_unfavorited(&mut self) -> u32 {
+        let mut removed = Vec::new();
+        self.items.retain(|item| {
+            if item.favorite {
+                true
+            } else {
+                removed.push(item.clone());
+                false
+            }
+        });
+        for item in &removed {
+            self.remove_image_file(item);
+        }
+        removed.len() as u32
+    }
+
+    fn client_item(&self, item: &ClipboardItem) -> ClipboardItem {
+        let mut copy = item.clone();
+        copy.image_data = if item.kind == "image" {
+            item.image_path.as_deref().and_then(encode_image_file)
+        } else {
+            None
+        };
+        copy
+    }
+
+    fn page(
+        &self,
+        category: &str,
+        query: &str,
+        page: u32,
+        page_size: u32,
+    ) -> ClipboardPage {
+        let counts = self.counts();
+        let normalized_query = query.trim().to_lowercase();
+        let filtered: Vec<&ClipboardItem> = self
+            .items
+            .iter()
+            .filter(|item| {
+                matches_category(item, category) && matches_query(item, &normalized_query)
+            })
+            .collect();
+
+        let total = filtered.len() as u32;
+        let page_size = page_size.clamp(1, MAX_PAGE_SIZE);
+        let total_pages = ((total + page_size - 1) / page_size).max(1);
+        let current_page = page.max(1).min(total_pages);
+        let start = ((current_page - 1) * page_size) as usize;
+        let items = filtered
+            .into_iter()
+            .skip(start)
+            .take(page_size as usize)
+            .map(|item| self.client_item(item))
+            .collect();
+
+        ClipboardPage {
+            items,
+            total,
+            page: current_page,
+            page_size,
+            total_pages,
+            counts,
+        }
+    }
+}
+
+fn encode_image_file(path: &str) -> Option<String> {
+    let bytes = fs::read(path).ok()?;
+    Some(format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
+}
+
+fn read_clipboard_content(clipboard: &ClipboardContext) -> Option<CapturedClipboard> {
+    if let Ok(files) = clipboard.get_files() {
+        let files: Vec<String> = files
+            .into_iter()
+            .map(|path| path.trim().to_string())
+            .filter(|path| !path.is_empty())
+            .collect();
+        if !files.is_empty() {
+            return Some(CapturedClipboard::Files(files));
+        }
+    }
+
+    if let Ok(image) = clipboard.get_image() {
+        if !image.is_empty() {
+            let (width, height) = image.get_size();
+            if let Ok(buffer) = image.to_png() {
+                let png = buffer.get_bytes().to_vec();
+                if !png.is_empty() {
+                    return Some(CapturedClipboard::Image {
+                        png,
+                        width,
+                        height,
+                    });
+                }
+            }
+        }
+    }
+
+    if let Ok(text) = clipboard.get_text() {
+        if !text.trim().is_empty() {
+            return Some(CapturedClipboard::Text(text));
+        }
+    }
+
+    None
+}
+
+fn new_item(
+    kind: &str,
+    content: String,
+    title: Option<String>,
+    content_hash: String,
+    created_at: i64,
+) -> ClipboardItem {
+    ClipboardItem {
+        id: next_id(),
+        kind: kind.to_string(),
+        content,
+        title,
+        source: DEFAULT_SOURCE.to_string(),
+        created_at,
+        favorite: false,
+        favorite_name: None,
+        image_path: None,
+        image_width: None,
+        image_height: None,
+        file_count: None,
+        content_hash,
+        image_data: None,
+    }
+}
+
+fn capture_current_clipboard(
+    clipboard: &ClipboardContext,
+    state: &Arc<Mutex<AppState>>,
+    app: &AppHandle,
+) {
+    let Some(captured) = read_clipboard_content(clipboard) else {
+        return;
+    };
+
+    let mut guard = match state.lock() {
+        Ok(guard) => guard,
+        Err(_) => return,
+    };
+    if !guard.monitoring_enabled {
+        return;
+    }
+    let created_at = now_ms();
+
+    let save_result: Result<(), String> = match captured {
+        CapturedClipboard::Files(files) => {
+            let content = files.join("\n");
+            let signature = hash_parts("document", content.as_bytes());
+            if guard.last_signature.as_deref() == Some(signature.as_str()) {
+                return;
+            }
+
+            let count = files.len() as u32;
+            let first_name = file_name_from_path(&files[0]);
+            let title = if files.len() == 1 {
+                first_name
+            } else {
+                format!("{first_name} 等 {} 个文件", files.len())
+            };
+            let mut item = new_item("document", content, Some(title), signature.clone(), created_at);
+            item.file_count = Some(count);
+            guard.last_signature = Some(signature);
+            guard.store.upsert(item);
+            guard.store.save()
+        }
+        CapturedClipboard::Image { png, width, height } => {
+            let signature = hash_parts("image", &png);
+            if guard.last_signature.as_deref() == Some(signature.as_str()) {
+                return;
+            }
+
+            let existing = guard
+                .store
+                .items
+                .iter()
+                .find(|item| item.content_hash == signature)
+                .cloned();
+            let reusable_path = existing
+                .as_ref()
+                .and_then(|item| item.image_path.as_ref())
+                .filter(|path| Path::new(path).exists())
+                .cloned();
+
+            let image_path = if let Some(path) = reusable_path {
+                path
+            } else {
+                let id = existing
+                    .as_ref()
+                    .map(|item| item.id.clone())
+                    .unwrap_or_else(next_id);
+                let path = guard.store.images_dir.join(format!("{id}.png"));
+                if let Err(error) = fs::write(&path, &png) {
+                    eprintln!("failed to save clipboard image: {error}");
+                    return;
+                }
+                path.to_string_lossy().to_string()
+            };
+
+            let mut item = new_item(
+                "image",
+                format!("剪贴板图片 · {width} × {height}"),
+                Some("剪贴板图片".to_string()),
+                signature.clone(),
+                created_at,
+            );
+            item.image_path = Some(image_path);
+            item.image_width = Some(width);
+            item.image_height = Some(height);
+            guard.last_signature = Some(signature);
+            guard.store.upsert(item);
+            guard.store.save()
+        }
+        CapturedClipboard::Text(text) => {
+            let (kind, content) = classify_text(&text);
+            let signature = hash_parts(kind, content.as_bytes());
+            if guard.last_signature.as_deref() == Some(signature.as_str()) {
+                return;
+            }
+
+            let item = new_item(kind, content, None, signature.clone(), created_at);
+            guard.last_signature = Some(signature);
+            guard.store.upsert(item);
+            guard.store.save()
+        }
+    };
+
+    if let Err(error) = save_result {
+        eprintln!("failed to persist clipboard history: {error}");
+        return;
+    }
+    drop(guard);
+    let _ = app.emit(CLIPBOARD_UPDATED_EVENT, ());
+}
+
+struct ClipboardMonitor {
+    clipboard: ClipboardContext,
+    state: Arc<Mutex<AppState>>,
+    app: AppHandle,
+}
+
+impl ClipboardHandler for ClipboardMonitor {
+    fn on_clipboard_change(&mut self) {
+        thread::sleep(Duration::from_millis(70));
+        capture_current_clipboard(&self.clipboard, &self.state, &self.app);
+    }
+}
+
+fn start_clipboard_watcher(app: AppHandle, state: Arc<Mutex<AppState>>) {
+    let clipboard = match ClipboardContext::new() {
+        Ok(clipboard) => clipboard,
+        Err(error) => {
+            eprintln!("failed to initialize clipboard: {error}");
+            return;
+        }
+    };
+
+    capture_current_clipboard(&clipboard, &state, &app);
+
+    let monitor = ClipboardMonitor {
+        clipboard,
+        state,
+        app,
+    };
+    let mut watcher = match ClipboardWatcherContext::<ClipboardMonitor>::new() {
+        Ok(watcher) => watcher,
+        Err(error) => {
+            eprintln!("failed to start clipboard watcher: {error}");
+            return;
+        }
+    };
+    watcher.add_handler(monitor);
+    watcher.start_watch();
+}
+
+fn write_item_to_clipboard(item: &ClipboardItem) -> Result<(), String> {
+    let clipboard = ClipboardContext::new().map_err(|error| error.to_string())?;
+    match item.kind.as_str() {
+        "image" => {
+            let path = item
+                .image_path
+                .as_deref()
+                .ok_or_else(|| "这条图片记录没有可用的图片文件".to_string())?;
+            let image =
+                RustImageData::from_path(path).map_err(|_| "图片文件无法读取或已被移除".to_string())?;
+            clipboard
+                .set_image(image)
+                .map_err(|error| format!("复制图片失败：{error}"))
+        }
+        "document" => {
+            let paths: Vec<String> = item
+                .content
+                .lines()
+                .map(str::trim)
+                .filter(|path| !path.is_empty())
+                .map(ToOwned::to_owned)
+                .collect();
+            let all_exist = !paths.is_empty() && paths.iter().all(|path| Path::new(path).exists());
+            if all_exist && clipboard.set_files(paths).is_ok() {
+                Ok(())
+            } else {
+                clipboard
+                    .set_text(item.content.clone())
+                    .map_err(|error| format!("复制文档失败：{error}"))
+            }
+        }
+        _ => clipboard
+            .set_text(item.content.clone())
+            .map_err(|error| format!("复制失败：{error}")),
+    }
+}
+
+#[tauri::command]
+fn get_clipboard_page(
+    category: String,
+    query: String,
+    page: u32,
+    page_size: u32,
+    state: State<'_, Arc<Mutex<AppState>>>,
+) -> Result<ClipboardPage, String> {
+    let state = state.inner().clone();
+    let guard = state
+        .lock()
+        .map_err(|_| "剪贴板历史暂时不可用".to_string())?;
+    Ok(guard.store.page(&category, &query, page, page_size))
+}
+
+#[tauri::command]
+fn set_favorite(
+    id: String,
+    favorite: bool,
+    name: Option<String>,
+    state: State<'_, Arc<Mutex<AppState>>>,
+) -> Result<ClipboardItem, String> {
+    let state = state.inner().clone();
+    let mut guard = state
+        .lock()
+        .map_err(|_| "剪贴板历史暂时不可用".to_string())?;
+
+    let item = guard
+        .store
+        .items
+        .iter_mut()
+        .find(|item| item.id == id)
+        .ok_or_else(|| "这条记录已经不存在了".to_string())?;
+
+    item.favorite = favorite;
+    item.favorite_name = if favorite {
+        let trimmed = name.unwrap_or_default().trim().chars().take(40).collect::<String>();
+        if trimmed.is_empty() {
+            let fallback = item
+                .title
+                .clone()
+                .unwrap_or_else(|| item.content.chars().take(18).collect::<String>());
+            Some(if fallback.trim().is_empty() {
+                "未命名收藏".to_string()
+            } else {
+                fallback
+            })
+        } else {
+            Some(trimmed)
+        }
+    } else {
+        None
+    };
+
+    let mut response = item.clone();
+    response.image_data = None;
+    guard.store.save()?;
+    Ok(response)
+}
+
+#[tauri::command]
+fn delete_clipboard_item(
+    id: String,
+    state: State<'_, Arc<Mutex<AppState>>>,
+) -> Result<(), String> {
+    let state = state.inner().clone();
+    let mut guard = state
+        .lock()
+        .map_err(|_| "剪贴板历史暂时不可用".to_string())?;
+    let Some(position) = guard.store.items.iter().position(|item| item.id == id) else {
+        return Ok(());
+    };
+    let removed = guard.store.items.remove(position);
+    guard.store.remove_image_file(&removed);
+    guard.store.save()
+}
+
+#[tauri::command]
+fn copy_clipboard_item(
+    id: String,
+    state: State<'_, Arc<Mutex<AppState>>>,
+) -> Result<(), String> {
+    let state = state.inner().clone();
+    let (item, previous_signature) = {
+        let mut guard = state
+            .lock()
+            .map_err(|_| "剪贴板历史暂时不可用".to_string())?;
+        let item = guard
+            .store
+            .items
+            .iter()
+            .find(|item| item.id == id)
+            .cloned()
+            .ok_or_else(|| "这条记录已经不存在了".to_string())?;
+        let previous = guard.last_signature.replace(item.content_hash.clone());
+        (item, previous)
+    };
+
+    match write_item_to_clipboard(&item) {
+        Ok(()) => Ok(()),
+        Err(error) => {
+            if let Ok(mut guard) = state.lock() {
+                guard.last_signature = previous_signature;
+            }
+            Err(error)
+        }
+    }
+}
+
+#[tauri::command]
+fn set_monitoring(
+    enabled: bool,
+    state: State<'_, Arc<Mutex<AppState>>>,
+) -> Result<bool, String> {
+    let state = state.inner().clone();
+    let mut guard = state
+        .lock()
+        .map_err(|_| "剪贴板历史暂时不可用".to_string())?;
+    guard.monitoring_enabled = enabled;
+    Ok(enabled)
+}
+
+#[tauri::command]
+fn clear_unfavorited(state: State<'_, Arc<Mutex<AppState>>>) -> Result<u32, String> {
+    let state = state.inner().clone();
+    let mut guard = state
+        .lock()
+        .map_err(|_| "剪贴板历史暂时不可用".to_string())?;
+    let removed = guard.store.clear_unfavorited();
+    guard.store.save()?;
+    Ok(removed)
+}
+
+#[tauri::command]
+fn open_link(url: String) -> Result<(), String> {
+    let target = normalized_link(&url).ok_or_else(|| "这个链接格式不太对".to_string())?;
+    open_target(&target)
+}
+
+#[tauri::command]
+fn open_document(path: String) -> Result<(), String> {
+    if !Path::new(&path).exists() {
+        return Err("文件已移动或不存在".to_string());
+    }
+    open_target(&path)
+}
+
+fn open_target(target: &str) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open")
+            .arg(target)
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("无法打开：{error}"))
+    }
+
+    #[cfg(target_os = "windows")]
+    {
+        Command::new("cmd")
+            .args(["/C", "start", "", target])
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("无法打开：{error}"))
+    }
+
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        Command::new("xdg-open")
+            .arg(target)
+            .spawn()
+            .map(|_| ())
+            .map_err(|error| format!("无法打开：{error}"))
+    }
+
+    #[cfg(not(any(target_os = "macos", target_os = "windows", unix)))]
+    {
+        let _ = target;
+        Err("当前平台暂不支持打开外部内容".to_string())
+    }
+}
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
+    use tauri::{
+        menu::{Menu, MenuItem},
+        tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent},
+    };
+
+    let show_item = MenuItem::with_id(app, "show", "打开莓用良品", true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
+    let tray_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-icon.png"))?;
+
+    TrayIconBuilder::with_id("main-tray")
+        .icon_templated(tray_icon)
+        .tooltip("莓用良品 · uselessTools")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => show_main_window(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        })
+        .build(app)?;
+
+    Ok(())
+}
+
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
+    let builder = tauri::Builder::default();
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
+
+    let app = builder
+        .setup(|app| {
+            #[cfg(not(any(target_os = "android", target_os = "ios")))]
+            {
+                use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+
+                if let Err(error) = app.global_shortcut().on_shortcut(
+                    "CommandOrControl+Shift+V",
+                    |app, _shortcut, event| {
+                        if event.state == ShortcutState::Pressed {
+                            show_main_window(app);
+                        }
+                    },
+                ) {
+                    eprintln!("failed to register global shortcut: {error}");
+                }
+            }
+
+            let store = HistoryStore::load(app.handle());
+            let state = Arc::new(Mutex::new(AppState {
+                store,
+                last_signature: None,
+                monitoring_enabled: true,
+            }));
+            app.manage(state.clone());
+            setup_tray(app)?;
+
+            let app_handle = app.handle().clone();
+            thread::spawn(move || start_clipboard_watcher(app_handle, state));
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                let _ = window.hide();
+                api.prevent_close();
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_clipboard_page,
+            set_favorite,
+            delete_clipboard_item,
+            copy_clipboard_item,
+            set_monitoring,
+            clear_unfavorited,
+            open_link,
+            open_document
+        ])
+        .build(tauri::generate_context!())
+        .expect("failed to build 莓用良品");
+
+    app.run(|app_handle, event| {
+        #[cfg(target_os = "macos")]
+        if let tauri::RunEvent::Reopen {
+            has_visible_windows,
+            ..
+        } = event
+        {
+            if !has_visible_windows {
+                show_main_window(app_handle);
+            }
+        }
+        #[cfg(not(target_os = "macos"))]
+        let _ = (app_handle, event);
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_item(id: &str, kind: &str, content: &str, favorite: bool) -> ClipboardItem {
+        ClipboardItem {
+            id: id.to_string(),
+            kind: kind.to_string(),
+            content: content.to_string(),
+            title: None,
+            source: DEFAULT_SOURCE.to_string(),
+            created_at: 1,
+            favorite,
+            favorite_name: favorite.then(|| "我的收藏".to_string()),
+            image_path: None,
+            image_width: None,
+            image_height: None,
+            file_count: None,
+            content_hash: hash_parts(kind, content.as_bytes()),
+            image_data: None,
+        }
+    }
+
+    fn temp_store(items: Vec<ClipboardItem>) -> HistoryStore {
+        let data_dir = std::env::temp_dir().join(format!(
+            "useless-tools-test-{}-{}",
+            std::process::id(),
+            next_id()
+        ));
+        let images_dir = data_dir.join(IMAGES_DIR);
+        fs::create_dir_all(&images_dir).expect("create temp images dir");
+        HistoryStore {
+            items,
+            data_dir,
+            images_dir,
+        }
+    }
+
+    #[test]
+    fn recognizes_supported_links_only() {
+        assert_eq!(
+            normalized_link("https://example.com/a?b=1").as_deref(),
+            Some("https://example.com/a?b=1")
+        );
+        assert_eq!(
+            normalized_link("www.example.com/path").as_deref(),
+            Some("https://www.example.com/path")
+        );
+        assert!(normalized_link("example.com").is_none());
+        assert!(normalized_link("https://example.com/a b").is_none());
+        assert!(normalized_link("javascript:alert(1)").is_none());
+    }
+
+    #[test]
+    fn classifies_links_and_plain_text() {
+        assert_eq!(classify_text("  https://tauri.app  ").0, "link");
+        assert_eq!(classify_text("  没什么大用  ").0, "text");
+        assert_eq!(classify_text("第一行\n第二行").0, "text");
+    }
+
+    #[test]
+    fn filters_categories_queries_and_pages() {
+        let items = vec![
+            test_item("1", "text", "hello clipboard", false),
+            test_item("2", "link", "https://tauri.app", true),
+            test_item("3", "image", "剪贴板图片 · 100 × 100", false),
+            test_item("4", "document", "/Users/demo/spec.pdf", true),
+            test_item("5", "text", "another note", false),
+        ];
+        let store = temp_store(items);
+
+        let all = store.page("all", "", 1, 2);
+        assert_eq!(all.total, 5);
+        assert_eq!(all.total_pages, 3);
+        assert_eq!(all.items.len(), 2);
+        assert_eq!(all.counts.text, 2);
+        assert_eq!(all.counts.favorite, 2);
+
+        let favorites = store.page("favorite", "", 1, 10);
+        assert_eq!(favorites.total, 2);
+        assert!(favorites.items.iter().all(|item| item.favorite));
+
+        let links = store.page("all", "TAURI", 1, 6);
+        assert_eq!(links.total, 1);
+        assert_eq!(links.items[0].id, "2");
+
+        let clamped = store.page("text", "", 99, 1);
+        assert_eq!(clamped.page, 2);
+        assert_eq!(clamped.total_pages, 2);
+        assert_eq!(clamped.items[0].id, "5");
+
+        let _ = fs::remove_dir_all(store.data_dir);
+    }
+
+    #[test]
+    fn upsert_moves_duplicate_to_top_and_keeps_favorite() {
+        let existing = ClipboardItem {
+            favorite: true,
+            favorite_name: Some("常用命令".to_string()),
+            ..test_item("old", "text", "pnpm tauri dev", false)
+        };
+        let mut store = temp_store(vec![
+            test_item("newer", "text", "other", false),
+            existing,
+        ]);
+        let incoming = test_item("incoming", "text", "pnpm tauri dev", false);
+        store.upsert(incoming);
+
+        assert_eq!(store.items.len(), 2);
+        assert_eq!(store.items[0].id, "old");
+        assert_eq!(store.items[0].favorite_name.as_deref(), Some("常用命令"));
+        let _ = fs::remove_dir_all(store.data_dir);
+    }
+
+    #[test]
+    fn clear_unfavorited_keeps_favorites() {
+        let mut store = temp_store(vec![
+            test_item("1", "text", "keep", true),
+            test_item("2", "text", "remove", false),
+            test_item("3", "link", "https://example.com", true),
+            test_item("4", "image", "image", false),
+        ]);
+        let removed = store.clear_unfavorited();
+        assert_eq!(removed, 2);
+        assert_eq!(store.items.len(), 2);
+        assert!(store.items.iter().all(|item| item.favorite));
+        let _ = fs::remove_dir_all(store.data_dir);
+    }
+}
