@@ -64,7 +64,7 @@ export function Sidebar({ total }: SidebarProps) {
           </span>
           <span className="footer-copy">
             <strong>莓用良品</strong>
-            <small>v0.1.1 · 数据仅存本机</small>
+            <small>v0.2.0 · 数据仅存本机</small>
           </span>
           <HiOutlineLockClosed className="footer-lock" aria-hidden="true" />
         </div>

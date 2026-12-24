@@ -36,10 +36,10 @@ export function DeleteDialog({ item, deleting, onCancel, onConfirm }: DeleteDial
         <div className="dialog-emblem dialog-emblem--red">
           <HiOutlineTrash aria-hidden="true" />
         </div>
-        <span className="dialog-kicker">删除记录</span>
-        <h2 id="delete-dialog-title">真的要和它说再见吗？</h2>
+        <span className="dialog-kicker">删除收藏</span>
+        <h2 id="delete-dialog-title">要删除这条收藏吗？</h2>
         <p className="dialog-description" id="delete-dialog-description">
-          删除后就找不回来了。如果只是暂时不想看到，收藏或保留它会更稳妥。
+          收藏和对应的原始记录会一起移除，删除后无法恢复。
         </p>
         <div className="dialog-preview">
           <span className={`kind-tile kind-tile--small kind-tile--${item.kind}`} aria-hidden="true">
@@ -52,7 +52,7 @@ export function DeleteDialog({ item, deleting, onCancel, onConfirm }: DeleteDial
         </div>
         <div className="dialog-actions">
           <button className="button button--ghost" type="button" onClick={onCancel} disabled={deleting}>
-            先留着
+            保留收藏
           </button>
           <button className="button button--danger" type="button" onClick={onConfirm} disabled={deleting}>
             <HiOutlineTrash aria-hidden="true" />

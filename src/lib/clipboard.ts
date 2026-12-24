@@ -176,7 +176,7 @@ export function excerptForItem(item: ClipboardItem): string {
   }
   if (item.kind === "image") {
     if (item.imageWidth && item.imageHeight) {
-      return `图片 · ${item.imageWidth} × ${item.imageHeight} px`;
+      return `图片 · ${item.imageWidth} × ${item.imageHeight}`;
     }
     return "剪贴板图片";
   }
@@ -217,6 +217,19 @@ export function relativeTime(timestamp: number, now = Date.now()): string {
 export function fullTimestamp(timestamp: number): string {
   const date = new Date(timestamp);
   return `${date.getFullYear()}年${date.getMonth() + 1}月${date.getDate()}日 ${formatClock(timestamp)}`;
+}
+
+export function formatFileSize(bytes?: number | null): string {
+  if (bytes === null || bytes === undefined || !Number.isFinite(bytes) || bytes < 0) {
+    return "";
+  }
+  if (bytes < 1024) return `${Math.round(bytes)} B`;
+  const kilobytes = bytes / 1024;
+  if (kilobytes < 1024) {
+    return `${kilobytes < 10 ? kilobytes.toFixed(1) : Math.round(kilobytes)} KB`;
+  }
+  const megabytes = kilobytes / 1024;
+  return `${megabytes < 10 ? megabytes.toFixed(1) : Math.round(megabytes)} MB`;
 }
 
 export const KIND_LABELS: Record<ClipboardKind, string> = {

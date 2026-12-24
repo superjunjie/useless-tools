@@ -2,6 +2,7 @@ use std::{
     collections::hash_map::DefaultHasher,
     fs,
     hash::{Hash, Hasher},
+    io::Read,
     path::{Path, PathBuf},
     process::Command,
     sync::{
@@ -19,13 +20,20 @@ use clipboard_rs::{
 };
 use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
+use url::Url;
 
 const HISTORY_FILE: &str = "clipboard_history.json";
 const IMAGES_DIR: &str = "clipboard-images";
+const LINK_ICONS_DIR: &str = "link-icons";
 const HISTORY_LIMIT: usize = 1000;
 const MAX_PAGE_SIZE: u32 = 50;
+const THUMBNAIL_SIZE: u32 = 240;
+const FAVICON_MAX_BYTES: usize = 512 * 1024;
+const FAVICON_CACHE_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const CLIPBOARD_UPDATED_EVENT: &str = "clipboard-updated";
 const DEFAULT_SOURCE: &str = "系统剪贴板";
+const FAVICON_USER_AGENT: &str =
+    "Mozilla/5.0 (compatible; uselessTools; +https://github.com/superjunjie/useless-tools)";
 
 static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -47,15 +55,21 @@ struct ClipboardItem {
     #[serde(default)]
     image_path: Option<String>,
     #[serde(default)]
+    thumbnail_path: Option<String>,
+    #[serde(default)]
     image_width: Option<u32>,
     #[serde(default)]
     image_height: Option<u32>,
+    #[serde(default)]
+    file_size: Option<u64>,
     #[serde(default)]
     file_count: Option<u32>,
     #[serde(default)]
     content_hash: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     image_data: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    thumbnail_data: Option<String>,
 }
 
 fn default_source() -> String {
@@ -88,6 +102,7 @@ struct HistoryStore {
     items: Vec<ClipboardItem>,
     data_dir: PathBuf,
     images_dir: PathBuf,
+    link_icons_dir: PathBuf,
 }
 
 struct AppState {
@@ -203,7 +218,9 @@ impl HistoryStore {
 
     fn from_dir(data_dir: PathBuf) -> Self {
         let images_dir = data_dir.join(IMAGES_DIR);
+        let link_icons_dir = data_dir.join(LINK_ICONS_DIR);
         let _ = fs::create_dir_all(&images_dir);
+        let _ = fs::create_dir_all(&link_icons_dir);
 
         let mut items: Vec<ClipboardItem> = fs::read_to_string(data_dir.join(HISTORY_FILE))
             .ok()
@@ -212,8 +229,40 @@ impl HistoryStore {
 
         for item in &mut items {
             item.image_data = None;
+            item.thumbnail_data = None;
             if item.content_hash.is_empty() {
                 item.content_hash = hash_parts(&item.kind, item.content.as_bytes());
+            }
+            if item.kind == "image" {
+                if let Some(original_path) = item.image_path.as_deref().map(PathBuf::from) {
+                    if original_path.exists() {
+                        if let Ok(metadata) = fs::metadata(&original_path) {
+                            item.file_size = Some(metadata.len());
+                        }
+
+                        let thumbnail_path = thumbnail_path_for(&original_path);
+                        if !thumbnail_path.exists() {
+                            let _ = create_thumbnail_file(
+                                &original_path,
+                                &thumbnail_path,
+                                THUMBNAIL_SIZE,
+                            );
+                        }
+                        if thumbnail_path.exists() {
+                            item.thumbnail_path =
+                                Some(thumbnail_path.to_string_lossy().to_string());
+                        }
+                    }
+                }
+
+                let thumbnail_is_valid = item
+                    .thumbnail_path
+                    .as_deref()
+                    .map(|path| Path::new(path).exists())
+                    .unwrap_or(false);
+                if !thumbnail_is_valid {
+                    item.thumbnail_path = None;
+                }
             }
         }
         items.sort_by(|left, right| right.created_at.cmp(&left.created_at));
@@ -222,6 +271,7 @@ impl HistoryStore {
             items,
             data_dir,
             images_dir,
+            link_icons_dir,
         }
     }
 
@@ -235,12 +285,17 @@ impl HistoryStore {
     }
 
     fn remove_image_file(&self, item: &ClipboardItem) {
-        let Some(path) = item.image_path.as_deref() else {
-            return;
-        };
-        let path = Path::new(path);
-        if path.starts_with(&self.images_dir) {
-            let _ = fs::remove_file(path);
+        for path in [
+            item.image_path.as_deref(),
+            item.thumbnail_path.as_deref(),
+        ]
+        .into_iter()
+        .flatten()
+        {
+            let path = Path::new(path);
+            if path.starts_with(&self.images_dir) {
+                let _ = fs::remove_file(path);
+            }
         }
     }
 
@@ -286,6 +341,23 @@ impl HistoryStore {
                         }
                     }
                     incoming.image_path = existing.image_path;
+
+                    let existing_thumbnail_is_valid = existing
+                        .thumbnail_path
+                        .as_deref()
+                        .map(|path| Path::new(path).exists())
+                        .unwrap_or(false);
+                    if existing_thumbnail_is_valid {
+                        if let Some(new_thumbnail) = incoming.thumbnail_path.take() {
+                            let new_thumbnail_buf = PathBuf::from(&new_thumbnail);
+                            if new_thumbnail_buf.starts_with(&self.images_dir)
+                                && Some(new_thumbnail.as_str()) != existing.thumbnail_path.as_deref()
+                            {
+                                let _ = fs::remove_file(new_thumbnail_buf);
+                            }
+                        }
+                        incoming.thumbnail_path = existing.thumbnail_path;
+                    }
                 }
             }
         }
@@ -336,8 +408,9 @@ impl HistoryStore {
 
     fn client_item(&self, item: &ClipboardItem) -> ClipboardItem {
         let mut copy = item.clone();
-        copy.image_data = if item.kind == "image" {
-            item.image_path.as_deref().and_then(encode_image_file)
+        copy.image_data = None;
+        copy.thumbnail_data = if item.kind == "image" {
+            item.thumbnail_path.as_deref().and_then(encode_image_file)
         } else {
             None
         };
@@ -387,6 +460,186 @@ impl HistoryStore {
 fn encode_image_file(path: &str) -> Option<String> {
     let bytes = fs::read(path).ok()?;
     Some(format!("data:image/png;base64,{}", STANDARD.encode(bytes)))
+}
+
+fn thumbnail_path_for(image_path: &Path) -> PathBuf {
+    let stem = image_path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .unwrap_or("image");
+    image_path.with_file_name(format!("{stem}.thumb.png"))
+}
+
+fn create_thumbnail_file(
+    source_path: &Path,
+    target_path: &Path,
+    max_size: u32,
+) -> Result<(), String> {
+    let source = source_path
+        .to_str()
+        .ok_or_else(|| "图片路径无法识别".to_string())?;
+    let image = RustImageData::from_path(source)
+        .map_err(|error| format!("无法生成缩略图：{error}"))?;
+    let thumbnail = image
+        .thumbnail(max_size, max_size)
+        .map_err(|error| format!("无法缩放缩略图：{error}"))?;
+    let buffer = thumbnail
+        .to_png()
+        .map_err(|error| format!("无法编码缩略图：{error}"))?;
+    fs::write(target_path, buffer.get_bytes())
+        .map_err(|error| format!("无法保存缩略图：{error}"))
+}
+
+fn favicon_candidates(raw: &str) -> Vec<String> {
+    let Ok(parsed) = Url::parse(raw.trim()) else {
+        return Vec::new();
+    };
+    if parsed.scheme() != "http" && parsed.scheme() != "https" {
+        return Vec::new();
+    }
+    let Some(host) = parsed.host_str() else {
+        return Vec::new();
+    };
+    let authority = match parsed.port() {
+        Some(port) => format!("{host}:{port}"),
+        None => host.to_string(),
+    };
+
+    let mut candidates = vec![format!("https://{authority}/favicon.ico")];
+    if parsed.scheme() == "http" {
+        candidates.push(format!("http://{authority}/favicon.ico"));
+    }
+    candidates
+}
+
+fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
+    if bytes.starts_with(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]) {
+        Some("image/png")
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        Some("image/jpeg")
+    } else if bytes.starts_with(&[0, 0, 1, 0]) || bytes.starts_with(&[0, 0, 2, 0]) {
+        Some("image/x-icon")
+    } else if bytes.starts_with(b"GIF87a") || bytes.starts_with(b"GIF89a") {
+        Some("image/gif")
+    } else if bytes.len() >= 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP" {
+        Some("image/webp")
+    } else if bytes.starts_with(b"BM") {
+        Some("image/bmp")
+    } else {
+        let prefix = String::from_utf8_lossy(&bytes[..bytes.len().min(512)]).to_ascii_lowercase();
+        if prefix.contains("<svg") {
+            Some("image/svg+xml")
+        } else {
+            None
+        }
+    }
+}
+
+fn image_data_url(bytes: &[u8]) -> Option<String> {
+    let mime = sniff_image_mime(bytes)?;
+    Some(format!("data:{mime};base64,{}", STANDARD.encode(bytes)))
+}
+
+fn favicon_cache_path(cache_dir: &Path, candidates: &[String]) -> Option<PathBuf> {
+    let primary = candidates.first()?;
+    Some(cache_dir.join(format!("{}.bin", hash_parts("favicon", primary.as_bytes()))))
+}
+
+fn read_cached_favicon(path: &Path, allow_stale: bool) -> Option<String> {
+    if !path.exists() {
+        return None;
+    }
+    if !allow_stale {
+        let modified = fs::metadata(path).ok()?.modified().ok()?;
+        let is_fresh = modified
+            .elapsed()
+            .map(|age| age < FAVICON_CACHE_TTL)
+            .unwrap_or(true);
+        if !is_fresh {
+            return None;
+        }
+    }
+    image_data_url(&fs::read(path).ok()?)
+}
+
+fn fetch_favicon_bytes(candidates: &[String]) -> Result<Vec<u8>, String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(4))
+        .timeout_read(Duration::from_secs(5))
+        .timeout_write(Duration::from_secs(3))
+        .user_agent(FAVICON_USER_AGENT)
+        .build();
+
+    let mut last_error = "无法获取网站图标".to_string();
+    for candidate in candidates {
+        let response = match agent
+            .get(candidate)
+            .set("Accept", "image/x-icon,image/png,image/*,*/*;q=0.8")
+            .call()
+        {
+            Ok(response) => response,
+            Err(error) => {
+                last_error = format!("请求图标失败：{error}");
+                continue;
+            }
+        };
+
+        if !(200..300).contains(&response.status()) {
+            last_error = format!("图标地址返回状态码 {}", response.status());
+            continue;
+        }
+        if let Some(content_type) = response.header("content-type") {
+            if content_type.to_ascii_lowercase().contains("text/html") {
+                last_error = "图标地址返回了网页而不是图片".to_string();
+                continue;
+            }
+        }
+
+        let mut bytes = Vec::new();
+        let read_result = response
+            .into_reader()
+            .take((FAVICON_MAX_BYTES + 1) as u64)
+            .read_to_end(&mut bytes);
+        if let Err(error) = read_result {
+            last_error = format!("读取图标失败：{error}");
+            continue;
+        }
+        if bytes.is_empty() {
+            last_error = "网站没有返回 favicon".to_string();
+            continue;
+        }
+        if bytes.len() > FAVICON_MAX_BYTES {
+            last_error = "网站图标文件过大".to_string();
+            continue;
+        }
+        if sniff_image_mime(&bytes).is_none() {
+            last_error = "网站返回的内容不是可用图片".to_string();
+            continue;
+        }
+        return Ok(bytes);
+    }
+
+    Err(last_error)
+}
+
+fn get_or_fetch_favicon(cache_dir: &Path, candidates: &[String]) -> Result<String, String> {
+    let cache_path = favicon_cache_path(cache_dir, candidates)
+        .ok_or_else(|| "这个链接没有可用的网站图标".to_string())?;
+
+    if let Some(cached) = read_cached_favicon(&cache_path, false) {
+        return Ok(cached);
+    }
+
+    match fetch_favicon_bytes(candidates) {
+        Ok(bytes) => {
+            let _ = fs::create_dir_all(cache_dir);
+            if let Err(error) = fs::write(&cache_path, &bytes) {
+                eprintln!("failed to cache favicon: {error}");
+            }
+            image_data_url(&bytes).ok_or_else(|| "网站图标格式不支持".to_string())
+        }
+        Err(error) => read_cached_favicon(&cache_path, true).ok_or(error),
+    }
 }
 
 fn read_clipboard_content(clipboard: &ClipboardContext) -> Option<CapturedClipboard> {
@@ -443,11 +696,14 @@ fn new_item(
         favorite: false,
         favorite_name: None,
         image_path: None,
+        thumbnail_path: None,
         image_width: None,
         image_height: None,
+        file_size: None,
         file_count: None,
         content_hash,
         image_data: None,
+        thumbnail_data: None,
     }
 }
 
@@ -502,14 +758,26 @@ fn capture_current_clipboard(
                 .iter()
                 .find(|item| item.content_hash == signature)
                 .cloned();
-            let reusable_path = existing
+            let reusable_image_path = existing
                 .as_ref()
                 .and_then(|item| item.image_path.as_ref())
                 .filter(|path| Path::new(path).exists())
                 .cloned();
 
-            let image_path = if let Some(path) = reusable_path {
-                path
+            let (image_path, thumbnail_path) = if let Some(path) = reusable_image_path {
+                let original_path = PathBuf::from(&path);
+                let reusable_thumbnail = existing
+                    .as_ref()
+                    .and_then(|item| item.thumbnail_path.as_ref())
+                    .filter(|thumbnail| Path::new(thumbnail).exists())
+                    .cloned();
+                let thumbnail_path = reusable_thumbnail.or_else(|| {
+                    let thumbnail_path = thumbnail_path_for(&original_path);
+                    create_thumbnail_file(&original_path, &thumbnail_path, THUMBNAIL_SIZE)
+                        .ok()
+                        .map(|_| thumbnail_path.to_string_lossy().to_string())
+                });
+                (path, thumbnail_path)
             } else {
                 let id = existing
                     .as_ref()
@@ -520,7 +788,11 @@ fn capture_current_clipboard(
                     eprintln!("failed to save clipboard image: {error}");
                     return;
                 }
-                path.to_string_lossy().to_string()
+                let thumbnail_path = thumbnail_path_for(&path);
+                let thumbnail_path = create_thumbnail_file(&path, &thumbnail_path, THUMBNAIL_SIZE)
+                    .ok()
+                    .map(|_| thumbnail_path.to_string_lossy().to_string());
+                (path.to_string_lossy().to_string(), thumbnail_path)
             };
 
             let mut item = new_item(
@@ -531,8 +803,10 @@ fn capture_current_clipboard(
                 created_at,
             );
             item.image_path = Some(image_path);
+            item.thumbnail_path = thumbnail_path;
             item.image_width = Some(width);
             item.image_height = Some(height);
+            item.file_size = Some(png.len() as u64);
             guard.last_signature = Some(signature);
             guard.store.upsert(item);
             guard.store.save()
@@ -649,6 +923,52 @@ fn get_clipboard_page(
         .lock()
         .map_err(|_| "剪贴板历史暂时不可用".to_string())?;
     Ok(guard.store.page(&category, &query, page, page_size))
+}
+
+#[tauri::command]
+fn get_image_preview(
+    id: String,
+    state: State<'_, Arc<Mutex<AppState>>>,
+) -> Result<String, String> {
+    let image_path = {
+        let state = state.inner().clone();
+        let guard = state
+            .lock()
+            .map_err(|_| "剪贴板历史暂时不可用".to_string())?;
+        let item = guard
+            .store
+            .items
+            .iter()
+            .find(|item| item.id == id)
+            .ok_or_else(|| "这条图片记录已经不存在了".to_string())?;
+        if item.kind != "image" {
+            return Err("这条记录不是图片".to_string());
+        }
+        item.image_path
+            .clone()
+            .ok_or_else(|| "这条图片记录没有原图文件".to_string())?
+    };
+
+    encode_image_file(&image_path).ok_or_else(|| "图片文件无法读取或已被移除".to_string())
+}
+
+#[tauri::command]
+fn get_link_icon(
+    url: String,
+    state: State<'_, Arc<Mutex<AppState>>>,
+) -> Result<String, String> {
+    let candidates = favicon_candidates(&url);
+    if candidates.is_empty() {
+        return Err("仅支持 http 或 https 链接".to_string());
+    }
+    let cache_dir = {
+        let state = state.inner().clone();
+        let guard = state
+            .lock()
+            .map_err(|_| "剪贴板历史暂时不可用".to_string())?;
+        guard.store.link_icons_dir.clone()
+    };
+    get_or_fetch_favicon(&cache_dir, &candidates)
 }
 
 #[tauri::command]
@@ -908,6 +1228,8 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             get_clipboard_page,
+            get_image_preview,
+            get_link_icon,
             set_favorite,
             delete_clipboard_item,
             copy_clipboard_item,
@@ -950,11 +1272,14 @@ mod tests {
             favorite,
             favorite_name: favorite.then(|| "我的收藏".to_string()),
             image_path: None,
+            thumbnail_path: None,
             image_width: None,
             image_height: None,
+            file_size: None,
             file_count: None,
             content_hash: hash_parts(kind, content.as_bytes()),
             image_data: None,
+            thumbnail_data: None,
         }
     }
 
@@ -965,11 +1290,14 @@ mod tests {
             next_id()
         ));
         let images_dir = data_dir.join(IMAGES_DIR);
+        let link_icons_dir = data_dir.join(LINK_ICONS_DIR);
         fs::create_dir_all(&images_dir).expect("create temp images dir");
+        fs::create_dir_all(&link_icons_dir).expect("create temp favicon dir");
         HistoryStore {
             items,
             data_dir,
             images_dir,
+            link_icons_dir,
         }
     }
 
@@ -1061,6 +1389,112 @@ mod tests {
         assert_eq!(removed, 2);
         assert_eq!(store.items.len(), 2);
         assert!(store.items.iter().all(|item| item.favorite));
+        let _ = fs::remove_dir_all(store.data_dir);
+    }
+
+    #[test]
+    fn favicon_urls_use_domain_root() {
+        assert_eq!(
+            favicon_candidates("https://opencode.ai/docs/start?q=1"),
+            vec!["https://opencode.ai/favicon.ico".to_string()]
+        );
+        assert_eq!(
+            favicon_candidates("http://example.com:8080/page"),
+            vec![
+                "https://example.com:8080/favicon.ico".to_string(),
+                "http://example.com:8080/favicon.ico".to_string()
+            ]
+        );
+        assert!(favicon_candidates("javascript:alert(1)").is_empty());
+        assert!(favicon_candidates("not a link").is_empty());
+    }
+
+    #[test]
+    fn sniffs_common_favicon_formats() {
+        assert_eq!(
+            sniff_image_mime(&[0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]),
+            Some("image/png")
+        );
+        assert_eq!(sniff_image_mime(&[0, 0, 1, 0, 1, 0]), Some("image/x-icon"));
+        assert_eq!(sniff_image_mime(&[0xFF, 0xD8, 0xFF, 0xE0]), Some("image/jpeg"));
+        assert_eq!(
+            sniff_image_mime(b"<svg xmlns=\"http://www.w3.org/2000/svg\"></svg>"),
+            Some("image/svg+xml")
+        );
+        assert_eq!(sniff_image_mime(b"<html><body>Not an icon</body></html>"), None);
+    }
+
+    #[test]
+    fn cached_favicon_is_reused_without_network() {
+        let store = temp_store(Vec::new());
+        let candidates = favicon_candidates("https://opencode.ai/docs");
+        let cache_path =
+            favicon_cache_path(&store.link_icons_dir, &candidates).expect("cache path");
+        let png_header = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
+        fs::write(&cache_path, png_header).expect("write cache fixture");
+
+        let data_url =
+            get_or_fetch_favicon(&store.link_icons_dir, &candidates).expect("cached favicon");
+        assert!(data_url.starts_with("data:image/png;base64,"));
+        let _ = fs::remove_dir_all(store.data_dir);
+    }
+
+    #[test]
+    fn list_items_use_thumbnail_while_original_stays_separate() {
+        let mut item = test_item("img", "image", "剪贴板图片", false);
+        let mut store = temp_store(vec![item.clone()]);
+        let original_path = store.images_dir.join("img.png");
+        let thumbnail_path = thumbnail_path_for(&original_path);
+        fs::write(&original_path, b"original-image-bytes").expect("write original");
+        fs::write(&thumbnail_path, b"thumbnail-bytes").expect("write thumbnail");
+        item.image_path = Some(original_path.to_string_lossy().to_string());
+        item.thumbnail_path = Some(thumbnail_path.to_string_lossy().to_string());
+        store.items = vec![item];
+
+        let page = store.page("all", "", 1, 6);
+        let client_item = &page.items[0];
+        assert!(client_item.image_data.is_none());
+        assert!(client_item
+            .thumbnail_data
+            .as_deref()
+            .unwrap_or_default()
+            .starts_with("data:image/png;base64,"));
+        let _ = fs::remove_dir_all(store.data_dir);
+    }
+
+    #[test]
+    fn creates_bounded_thumbnail_from_real_png() {
+        let store = temp_store(Vec::new());
+        let source_path =
+            PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("icons/64x64.png");
+        let target_path = store.images_dir.join("sample.thumb.png");
+        create_thumbnail_file(&source_path, &target_path, 32).expect("create thumbnail");
+
+        let thumbnail =
+            RustImageData::from_path(target_path.to_str().expect("thumbnail path"))
+                .expect("read thumbnail");
+        let (width, height) = thumbnail.get_size();
+        assert!(width > 0 && height > 0);
+        assert!(width <= 32 && height <= 32);
+        let _ = fs::remove_dir_all(store.data_dir);
+    }
+
+    #[test]
+    #[ignore = "requires network access"]
+    fn fetches_and_caches_opencode_favicon() {
+        let store = temp_store(Vec::new());
+        let candidates = favicon_candidates("https://opencode.ai/docs");
+        let first =
+            get_or_fetch_favicon(&store.link_icons_dir, &candidates).expect("fetch favicon");
+        assert!(first.starts_with("data:image/"));
+
+        let cache_path =
+            favicon_cache_path(&store.link_icons_dir, &candidates).expect("cache path");
+        assert!(cache_path.exists());
+
+        let second =
+            get_or_fetch_favicon(&store.link_icons_dir, &candidates).expect("cached favicon");
+        assert_eq!(first, second);
         let _ = fs::remove_dir_all(store.data_dir);
     }
 }

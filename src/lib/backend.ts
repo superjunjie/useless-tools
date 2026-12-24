@@ -5,6 +5,7 @@ import type { ClipboardItem, ClipboardPage, PageQuery } from "../types";
 import { buildPage, deriveFavoriteName, normalizeLink } from "./clipboard";
 
 const demoItems = createMockItems();
+const linkIconRequests = new Map<string, Promise<string | null>>();
 
 function delay(ms: number): Promise<void> {
   return new Promise((resolve) => window.setTimeout(resolve, ms));
@@ -34,6 +35,16 @@ export async function getClipboardPage(query: PageQuery): Promise<ClipboardPage>
     page: query.page,
     pageSize: query.pageSize,
   });
+}
+
+export async function getImagePreview(id: string): Promise<string> {
+  if (!isTauriRuntime()) {
+    await delay(80);
+    const item = demoItems.find((entry) => entry.id === id);
+    if (!item?.imageData) throw new Error("图片文件无法读取或已被移除");
+    return item.imageData;
+  }
+  return invoke<string>("get_image_preview", { id });
 }
 
 export async function setFavorite(
@@ -106,6 +117,22 @@ export async function openLink(url: string): Promise<void> {
     return;
   }
   await invoke("open_link", { url: href });
+}
+
+export function getLinkIcon(url: string): Promise<string | null> {
+  const cached = linkIconRequests.get(url);
+  if (cached) return cached;
+
+  const request = (async () => {
+    if (!isTauriRuntime()) return null;
+    try {
+      return await invoke<string>("get_link_icon", { url });
+    } catch {
+      return null;
+    }
+  })();
+  linkIconRequests.set(url, request);
+  return request;
 }
 
 export async function openDocument(path: string): Promise<void> {

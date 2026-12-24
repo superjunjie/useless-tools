@@ -23,7 +23,7 @@ import {
   deleteClipboardItem,
   errorMessage,
   getClipboardPage,
-  openDocument,
+  getImagePreview,
   openLink,
   setFavorite,
   setMonitoring,
@@ -74,6 +74,8 @@ function App() {
   const [monitoring, setMonitoringState] = useState(true);
   const [monitoringBusy, setMonitoringBusy] = useState(false);
   const [previewItem, setPreviewItem] = useState<ClipboardItem | null>(null);
+  const [previewImageData, setPreviewImageData] = useState<string | null>(null);
+  const [previewLoading, setPreviewLoading] = useState(false);
   const [favoriteDialog, setFavoriteDialog] = useState<FavoriteDialogState | null>(null);
   const [deleteTarget, setDeleteTarget] = useState<ClipboardItem | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -85,6 +87,7 @@ function App() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const workspaceRef = useRef<HTMLElement>(null);
   const requestSequence = useRef(0);
+  const previewRequest = useRef(0);
   const toastTimer = useRef<number | null>(null);
   const copiedTimer = useRef<number | null>(null);
 
@@ -99,6 +102,13 @@ function App() {
 
   const refresh = useCallback(() => {
     setReloadToken((value) => value + 1);
+  }, []);
+
+  const closePreview = useCallback(() => {
+    previewRequest.current += 1;
+    setPreviewItem(null);
+    setPreviewImageData(null);
+    setPreviewLoading(false);
   }, []);
 
   useEffect(() => {
@@ -232,6 +242,32 @@ function App() {
     }
   }
 
+  const handlePreview = useCallback(
+    async (item: ClipboardItem) => {
+      const request = ++previewRequest.current;
+      setPreviewItem(item);
+      if (item.imageData) {
+        setPreviewImageData(item.imageData);
+        setPreviewLoading(false);
+        return;
+      }
+
+      setPreviewImageData(null);
+      setPreviewLoading(true);
+      try {
+        const imageData = await getImagePreview(item.id);
+        if (request !== previewRequest.current) return;
+        setPreviewImageData(imageData);
+      } catch (error) {
+        if (request !== previewRequest.current) return;
+        showToast(errorMessage(error), "error");
+      } finally {
+        if (request === previewRequest.current) setPreviewLoading(false);
+      }
+    },
+    [showToast],
+  );
+
   async function handleFavoriteAction(item: ClipboardItem) {
     if (!item.favorite) {
       setFavoriteDialog({ item, mode: "add" });
@@ -259,20 +295,33 @@ function App() {
     refresh();
   }
 
+  async function deleteItem(item: ClipboardItem): Promise<boolean> {
+    try {
+      await deleteClipboardItem(item.id);
+      if (previewItem?.id === item.id) closePreview();
+      showToast("已删除这条记录", "info");
+      refresh();
+      return true;
+    } catch (error) {
+      showToast(errorMessage(error), "error");
+      return false;
+    }
+  }
+
+  async function handleDeleteRequest(item: ClipboardItem) {
+    if (item.favorite) {
+      setDeleteTarget(item);
+      return;
+    }
+    await deleteItem(item);
+  }
+
   async function handleDeleteConfirm() {
     if (!deleteTarget || deleting) return;
     setDeleting(true);
-    try {
-      await deleteClipboardItem(deleteTarget.id);
-      if (previewItem?.id === deleteTarget.id) setPreviewItem(null);
-      setDeleteTarget(null);
-      showToast("已删除这条记录", "info");
-      refresh();
-    } catch (error) {
-      showToast(errorMessage(error), "error");
-    } finally {
-      setDeleting(false);
-    }
+    const deleted = await deleteItem(deleteTarget);
+    if (deleted) setDeleteTarget(null);
+    setDeleting(false);
   }
 
   async function handleClearConfirm() {
@@ -281,7 +330,7 @@ function App() {
     try {
       const removed = await clearUnfavorited();
       setClearDialogOpen(false);
-      if (previewItem && !previewItem.favorite) setPreviewItem(null);
+      if (previewItem && !previewItem.favorite) closePreview();
       showToast(removed > 0 ? `已清空 ${removed} 条未收藏记录` : "没有需要清理的记录", "info");
       refresh();
     } catch (error) {
@@ -294,14 +343,6 @@ function App() {
   async function handleOpenLink(item: ClipboardItem) {
     try {
       await openLink(item.content);
-    } catch (error) {
-      showToast(errorMessage(error), "error");
-    }
-  }
-
-  async function handleOpenDocument(path: string) {
-    try {
-      await openDocument(path);
     } catch (error) {
       showToast(errorMessage(error), "error");
     }
@@ -421,10 +462,9 @@ function App() {
                     onCopy={handleCopy}
                     onFavorite={handleFavoriteAction}
                     onRename={handleRename}
-                    onDelete={setDeleteTarget}
-                    onPreview={setPreviewItem}
+                    onDelete={handleDeleteRequest}
+                    onPreview={handlePreview}
                     onOpenLink={handleOpenLink}
-                    onOpenDocument={handleOpenDocument}
                   />
                 ))}
               </div>
@@ -483,8 +523,10 @@ function App() {
       {previewItem && (
         <ImagePreviewModal
           item={previewItem}
+          imageData={previewImageData}
+          loading={previewLoading}
           copied={copiedId === previewItem.id}
-          onClose={() => setPreviewItem(null)}
+          onClose={closePreview}
           onCopy={handleCopy}
         />
       )}

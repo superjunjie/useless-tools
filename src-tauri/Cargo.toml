@@ -1,6 +1,6 @@
 [package]
 name = "useless-tools"
-version = "0.1.1"
+version = "0.2.0"
 description = "莓用良品 uselessTools — 没什么大用，但真的很好用"
 authors = ["superjunjie"]
 edition = "2021"
@@ -18,6 +18,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 clipboard-rs = "0.3.6"
 base64 = "0.22"
+ureq = "2"
+url = "2"
 
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 tauri-plugin-global-shortcut = "2"

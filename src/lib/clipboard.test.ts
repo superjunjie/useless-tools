@@ -6,6 +6,7 @@ import {
   buildPageNumbers,
   deriveFavoriteName,
   fileNameFromPath,
+  formatFileSize,
   getLinkInfo,
   normalizeLink,
   relativeTime,
@@ -48,6 +49,15 @@ describe("clipboard helpers", () => {
     expect(relativeTime(new Date(2026, 11, 23, 9, 5, 0).getTime(), now)).toBe("今天 09:05");
     expect(relativeTime(new Date(2026, 11, 22, 21, 8, 0).getTime(), now)).toBe("昨天 21:08");
     expect(relativeTime(new Date(2026, 10, 2, 10, 0, 0).getTime(), now)).toBe("11月2日");
+  });
+
+  it("formats image file sizes without px labels", () => {
+    expect(formatFileSize(512)).toBe("512 B");
+    expect(formatFileSize(196_608)).toBe("192 KB");
+    expect(formatFileSize(251_904)).toBe("246 KB");
+    expect(formatFileSize(2_516_582)).toBe("2.4 MB");
+    expect(formatFileSize(15_728_640)).toBe("15 MB");
+    expect(formatFileSize(null)).toBe("");
   });
 });
 

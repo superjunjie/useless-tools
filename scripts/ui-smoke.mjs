@@ -258,6 +258,10 @@ async function main() {
     `document.querySelector(".image-preview-stage img")?.naturalWidth === 900`,
     "preview image to load",
   );
+  const previewMeta = await text(".image-preview-meta");
+  assert(previewMeta.includes("900 × 600"), `preview should show dimensions, got ${previewMeta}`);
+  assert(previewMeta.includes("246 KB"), `preview should show file size, got ${previewMeta}`);
+  assert(!previewMeta.includes("px"), `preview should not contain px, got ${previewMeta}`);
   await sleep(320);
   console.log("Screenshots:", await screenshot("useless-tools-image-preview.png"));
   await click(".preview-close");
@@ -272,9 +276,10 @@ async function main() {
   );
   assert(
     (await evaluate(
-      `[...document.querySelectorAll(".clip-card")].every((card) => card.querySelector(".favorite-pill"))`,
+      `[...document.querySelectorAll(".clip-card")].every((card) =>
+         card.querySelector(".favorite-title-star") && card.querySelector(".clip-title--favorite"))`,
     )) === true,
-    "all cards in favorites tab should be favorited",
+    "favorite names should replace original titles in favorites tab",
   );
   await clickByText(".category-tab", "全部");
   await waitFor(
@@ -293,8 +298,13 @@ async function main() {
   await click(".favorite-dialog button[type=submit]");
   await waitFor(
     `!document.querySelector(".favorite-dialog") &&
-     document.querySelector(".clip-card .favorite-pill")?.textContent.includes("项目主页")`,
+     document.querySelector(".clip-card .clip-title--favorite")?.textContent.includes("项目主页") &&
+     !document.querySelector(".favorite-pill")`,
     "favorite to be saved",
+  );
+  assert(
+    (await evaluate(`document.querySelector(".clip-card .clip-title")?.textContent`)) === "项目主页",
+    "favorite name should replace the original card title",
   );
   assert(
     (await text('.category-tab[aria-selected="true"] .category-count')) === "24",
@@ -303,8 +313,8 @@ async function main() {
   const favoriteCount = await text(".category-tabs .category-tab:last-child .category-count");
   assert(favoriteCount === "5", `favorite count should be 5, got ${favoriteCount}`);
 
-  // Rename favorite by clicking the favorite pill.
-  await click(".clip-card .favorite-pill");
+  // Rename favorite from the action button.
+  await click('.clip-card button[aria-label="修改收藏名称"]');
   await waitFor(`Boolean(document.querySelector(".favorite-dialog"))`, "rename dialog");
   assert(
     (await evaluate(`document.querySelector("#favorite-name").value`)) === "项目主页",
@@ -313,13 +323,23 @@ async function main() {
   await setInput("#favorite-name", "uselessTools 仓库");
   await click(".favorite-dialog button[type=submit]");
   await waitFor(
-    `document.querySelector(".clip-card .favorite-pill")?.textContent.includes("uselessTools 仓库")`,
+    `document.querySelector(".clip-card .clip-title--favorite")?.textContent.includes("uselessTools 仓库") &&
+     !document.querySelector(".favorite-pill")`,
     "favorite rename",
   );
 
-  // Copy + link jump.
-  await click('.clip-card .action-btn[aria-label="复制到剪贴板"]');
+  // Clicking the card itself copies, with the toast centered at the top.
+  await click(".clip-card .clip-main");
   await waitFor(`document.querySelector(".toast")?.textContent.includes("已复制回剪贴板")`, "copy toast");
+  await sleep(320);
+  const toastPosition = await evaluate(`(() => {
+    const rect = document.querySelector(".toast").getBoundingClientRect();
+    return { top: rect.top, center: rect.left + rect.width / 2, viewport: window.innerWidth };
+  })()`);
+  assert(
+    toastPosition.top < 60 && Math.abs(toastPosition.center - toastPosition.viewport / 2) < 2,
+    `toast should be centered at the top, got ${JSON.stringify(toastPosition)}`,
+  );
   assert((await count(".clip-card .action-btn.is-copied")) === 1, "copy button should show success state");
   await evaluate(`window.__openedLinks = []; window.open = (url) => { window.__openedLinks.push(url); return null; };`);
   await click(".clip-card .action-btn--jump");
@@ -390,23 +410,40 @@ async function main() {
     "recording resume",
   );
 
-  // Delete with confirmation.
-  await click('.clip-card button[aria-label="删除记录"]');
+  // Normal delete is immediate without a confirmation dialog.
+  await click(".clip-card:not(.is-favorite) .action-btn--danger");
+  await waitFor(
+    `!document.querySelector(".delete-dialog") &&
+     document.querySelector(".toast")?.textContent.includes("已删除这条记录") &&
+     document.querySelector(".pagination-summary")?.textContent.includes("共 23 条")`,
+    "normal record deletion without dialog",
+  );
+  assert(
+    (await count(".delete-dialog")) === 0,
+    "normal deletion should not open a confirmation dialog",
+  );
+
+  // Deleting a favorite still requires confirmation.
+  await click('.clip-card.is-favorite button[aria-label="删除收藏"]');
   await waitFor(`Boolean(document.querySelector(".delete-dialog"))`, "delete confirmation dialog");
+  assert(
+    (await text(".delete-dialog")).includes("删除收藏"),
+    "favorite deletion dialog should mention deleting a favorite",
+  );
   await click(".delete-dialog .button--danger");
   await waitFor(
     `!document.querySelector(".delete-dialog") &&
      document.querySelectorAll(".clip-card").length === 6 &&
-     document.querySelector(".pagination-summary")?.textContent.includes("共 23 条")`,
-    "record deletion",
+     document.querySelector(".pagination-summary")?.textContent.includes("共 22 条")`,
+    "favorite deletion with confirmation",
   );
 
   // Clear all unfavorited records while preserving favorites.
   await click(".clear-button");
   await waitFor(`Boolean(document.querySelector(".clear-dialog"))`, "clear unfavorited dialog");
   assert(
-    (await text(".clear-stats")).includes("19") && (await text(".clear-stats")).includes("4"),
-    "clear dialog should show 19 removable and 4 kept records",
+    (await text(".clear-stats")).includes("18") && (await text(".clear-stats")).includes("4"),
+    "clear dialog should show 18 removable and 4 kept records",
   );
   await click(".clear-dialog .button--danger");
   await waitFor(
@@ -417,14 +454,15 @@ async function main() {
   );
   assert(
     (await evaluate(
-      `[...document.querySelectorAll(".clip-card")].every((card) => card.querySelector(".favorite-pill"))`,
+      `[...document.querySelectorAll(".clip-card")].every((card) =>
+         card.classList.contains("is-favorite") && card.querySelector(".favorite-title-star"))`,
     )) === true,
     "only favorite records should remain after clearing",
   );
 
   assert(runtimeErrors.length === 0, `runtime errors: ${runtimeErrors.join(" | ")}`);
   console.log(
-    "UI smoke test passed: preview, favorites, rename, copy, link jump, search, pagination, monitoring toggle, delete, clear unfavorited.",
+    "UI smoke test passed: preview metadata, title replacement, card-click copy, top-center toast, normal/favorite delete, search, pagination, clear unfavorited.",
   );
 }
 

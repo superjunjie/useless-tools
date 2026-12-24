@@ -1,3 +1,4 @@
+import { useEffect, useState } from "react";
 import type { IconType } from "react-icons";
 import { FaFigma, FaGithub } from "react-icons/fa6";
 import {
@@ -14,7 +15,7 @@ import {
   HiOutlineTrash,
   HiStar,
 } from "react-icons/hi2";
-import type { ClipboardItem, ClipboardKind } from "../types";
+import { getLinkIcon } from "../lib/backend";
 import {
   KIND_LABELS,
   deriveFavoriteName,
@@ -25,6 +26,7 @@ import {
   relativeTime,
   truncateText,
 } from "../lib/clipboard";
+import type { ClipboardItem, ClipboardKind } from "../types";
 
 interface ClipboardCardProps {
   item: ClipboardItem;
@@ -35,7 +37,6 @@ interface ClipboardCardProps {
   onDelete: (item: ClipboardItem) => void;
   onPreview: (item: ClipboardItem) => void;
   onOpenLink: (item: ClipboardItem) => void;
-  onOpenDocument: (path: string) => void;
 }
 
 const KIND_ICONS: Record<ClipboardKind, IconType> = {
@@ -56,7 +57,28 @@ function textParts(content: string): { title: string; description: string } {
   };
 }
 
-function LinkMedia({ host }: { host: string }) {
+function LinkMedia({ host, url }: { host: string; url: string }) {
+  const [iconSrc, setIconSrc] = useState<string | null>(null);
+
+  useEffect(() => {
+    let active = true;
+    setIconSrc(null);
+    void getLinkIcon(url).then((source) => {
+      if (active) setIconSrc(source);
+    });
+    return () => {
+      active = false;
+    };
+  }, [url]);
+
+  if (iconSrc) {
+    return (
+      <span className="clip-media clip-media--link clip-media--favicon" aria-hidden="true">
+        <img src={iconSrc} alt="" draggable={false} />
+      </span>
+    );
+  }
+
   const normalized = host.toLowerCase();
   if (normalized === "github.com" || normalized.endsWith(".github.com")) {
     return (
@@ -95,7 +117,6 @@ export function ClipboardCard({
   onDelete,
   onPreview,
   onOpenLink,
-  onOpenDocument,
 }: ClipboardCardProps) {
   const KindIcon = KIND_ICONS[item.kind];
   const favoriteName = item.favorite ? item.favoriteName || deriveFavoriteName(item) : null;
@@ -103,46 +124,66 @@ export function ClipboardCard({
   const documentPaths = getDocumentPaths(item);
   const textContent = item.kind === "text" ? textParts(item.content) : null;
   const linkHost = linkInfo?.host ?? "网页链接";
-  const imageTitle = item.title || "剪贴板图片";
   const documentTitle =
     documentPaths.length > 1
       ? `${fileNameFromPath(documentPaths[0])} 等 ${documentPaths.length} 个文件`
       : fileNameFromPath(documentPaths[0] ?? item.title ?? "文档");
-  const primaryTitle =
+  const originalTitle =
     item.kind === "text"
       ? textContent!.title
       : item.kind === "link"
         ? linkHost
         : item.kind === "image"
-          ? imageTitle
+          ? item.title || "剪贴板图片"
           : documentTitle;
+  const primaryTitle = favoriteName ?? originalTitle;
   const primaryDescription =
     item.kind === "text"
-      ? textContent!.description
+      ? favoriteName
+        ? item.content
+        : textContent!.description
       : item.kind === "link"
         ? item.content
         : item.kind === "image"
           ? item.imageWidth && item.imageHeight
-            ? `${item.imageWidth} × ${item.imageHeight} · 点一下，查看原图`
-            : "点一下，查看原图"
+            ? `${item.imageWidth} × ${item.imageHeight} · 点击缩略图查看原图`
+            : "点击缩略图查看原图"
           : documentPaths.length > 1
             ? documentPaths.map((path) => fileNameFromPath(path)).join(" · ")
             : folderFromPath(documentPaths[0] ?? "") || documentPaths[0] || "本地文件";
+  const thumbnailSrc = item.thumbnailData ?? item.imageData ?? null;
 
   return (
-    <article className={`clip-card clip-card--${item.kind} ${item.favorite ? "is-favorite" : ""}`}>
+    <article
+      className={`clip-card clip-card--${item.kind} ${item.favorite ? "is-favorite" : ""} ${
+        copied ? "is-copied" : ""
+      }`}
+      onClick={() => onCopy(item)}
+      onKeyDown={(event) => {
+        if (event.target !== event.currentTarget) return;
+        if (event.key === "Enter" || event.key === " ") {
+          event.preventDefault();
+          onCopy(item);
+        }
+      }}
+      tabIndex={0}
+      aria-label={`点击复制：${primaryTitle}`}
+    >
       {item.kind === "link" ? (
-        <LinkMedia host={linkHost} />
+        <LinkMedia host={linkHost} url={item.content} />
       ) : item.kind === "image" ? (
         <button
           className="clip-media-button"
           type="button"
-          onClick={() => onPreview(item)}
-          aria-label={`预览图片${favoriteName ? `：${favoriteName}` : ""}`}
+          onClick={(event) => {
+            event.stopPropagation();
+            onPreview(item);
+          }}
+          aria-label={`预览图片：${primaryTitle}`}
         >
           <span className="clip-media clip-media--image" aria-hidden="true">
-            {item.imageData ? (
-              <img src={item.imageData} alt="" draggable={false} />
+            {thumbnailSrc ? (
+              <img src={thumbnailSrc} alt="" draggable={false} />
             ) : (
               <HiOutlinePhoto />
             )}
@@ -156,83 +197,24 @@ export function ClipboardCard({
 
       <div className="clip-main">
         <div className="clip-title-row">
-          {item.kind === "text" ? (
-            <h3 className="clip-title" title={item.content}>
-              {primaryTitle}
-            </h3>
-          ) : item.kind === "link" ? (
-            <button
-              className="clip-title clip-title-button"
-              type="button"
-              onClick={() => onOpenLink(item)}
-              title={`打开 ${linkInfo?.href ?? item.content}`}
-            >
-              {primaryTitle}
-            </button>
-          ) : item.kind === "image" ? (
-            <button
-              className="clip-title clip-title-button"
-              type="button"
-              onClick={() => onPreview(item)}
-              title={`预览 ${primaryTitle}`}
-            >
-              {primaryTitle}
-            </button>
-          ) : (
-            <button
-              className="clip-title clip-title-button"
-              type="button"
-              onClick={() => documentPaths[0] && onOpenDocument(documentPaths[0])}
-              title={`打开 ${documentPaths[0] ?? primaryTitle}`}
-            >
-              {primaryTitle}
-            </button>
-          )}
-
-          {item.favorite && (
-            <button
-              className="favorite-pill"
-              type="button"
-              onClick={() => onRename(item)}
-              title="修改收藏名称"
-            >
-              <HiStar aria-hidden="true" />
-              <span>{favoriteName}</span>
-              <HiOutlinePencilSquare aria-hidden="true" />
-            </button>
-          )}
+          {item.favorite && <HiStar className="favorite-title-star" aria-hidden="true" />}
+          <h3
+            className={`clip-title ${item.favorite ? "clip-title--favorite" : ""}`}
+            title={favoriteName ?? item.content}
+          >
+            {primaryTitle}
+          </h3>
         </div>
 
-        {primaryDescription &&
-          (item.kind === "text" ? (
-            <p className="clip-description clip-description--multiline">{primaryDescription}</p>
-          ) : item.kind === "link" ? (
-            <button
-              className="clip-description clip-description-button"
-              type="button"
-              onClick={() => onOpenLink(item)}
-              title={item.content}
-            >
-              {primaryDescription}
-            </button>
-          ) : item.kind === "image" ? (
-            <button
-              className="clip-description clip-description-button"
-              type="button"
-              onClick={() => onPreview(item)}
-            >
-              {primaryDescription}
-            </button>
-          ) : (
-            <button
-              className="clip-description clip-description-button"
-              type="button"
-              onClick={() => documentPaths[0] && onOpenDocument(documentPaths[0])}
-              title={documentPaths.join("\n")}
-            >
-              {primaryDescription}
-            </button>
-          ))}
+        {primaryDescription && (
+          <p
+            className={`clip-description ${
+              item.kind === "text" ? "clip-description--multiline" : ""
+            }`}
+          >
+            {primaryDescription}
+          </p>
+        )}
 
         <div className="clip-meta">
           <span>{KIND_LABELS[item.kind]}</span>
@@ -251,7 +233,10 @@ export function ClipboardCard({
         <button
           className={`action-btn ${item.favorite ? "is-starred" : ""}`}
           type="button"
-          onClick={() => onFavorite(item)}
+          onClick={(event) => {
+            event.stopPropagation();
+            onFavorite(item);
+          }}
           aria-label={item.favorite ? "取消收藏" : "收藏"}
           aria-pressed={item.favorite}
           data-tip={item.favorite ? "取消收藏" : "收藏"}
@@ -262,7 +247,10 @@ export function ClipboardCard({
           <button
             className="action-btn action-btn--jump"
             type="button"
-            onClick={() => onOpenLink(item)}
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpenLink(item);
+            }}
             aria-label="打开链接"
             data-tip="打开链接"
           >
@@ -272,7 +260,10 @@ export function ClipboardCard({
         <button
           className={`action-btn ${copied ? "is-copied" : ""}`}
           type="button"
-          onClick={() => onCopy(item)}
+          onClick={(event) => {
+            event.stopPropagation();
+            onCopy(item);
+          }}
           aria-label={copied ? "已复制" : "复制到剪贴板"}
           data-tip={copied ? "已复制" : "复制"}
         >
@@ -282,11 +273,28 @@ export function ClipboardCard({
             <HiOutlineDocumentDuplicate aria-hidden="true" />
           )}
         </button>
+        {item.favorite && (
+          <button
+            className="action-btn"
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              onRename(item);
+            }}
+            aria-label="修改收藏名称"
+            data-tip="改名"
+          >
+            <HiOutlinePencilSquare aria-hidden="true" />
+          </button>
+        )}
         <button
           className="action-btn action-btn--danger"
           type="button"
-          onClick={() => onDelete(item)}
-          aria-label="删除记录"
+          onClick={(event) => {
+            event.stopPropagation();
+            onDelete(item);
+          }}
+          aria-label={item.favorite ? "删除收藏" : "删除记录"}
           data-tip="删除"
         >
           <HiOutlineTrash aria-hidden="true" />

@@ -12,9 +12,11 @@ export interface ClipboardItem {
   favorite: boolean;
   favoriteName: string | null;
   imagePath: string | null;
-  imageData: string | null;
+  thumbnailData?: string | null;
+  imageData?: string | null;
   imageWidth: number | null;
   imageHeight: number | null;
+  fileSize: number | null;
   fileCount: number | null;
   contentHash: string;
 }

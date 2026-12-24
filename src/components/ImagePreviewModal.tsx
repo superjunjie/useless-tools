@@ -8,17 +8,27 @@ import {
   HiStar,
 } from "react-icons/hi2";
 import type { ClipboardItem } from "../types";
-import { fullTimestamp } from "../lib/clipboard";
+import { formatFileSize, fullTimestamp } from "../lib/clipboard";
 
 interface ImagePreviewModalProps {
   item: ClipboardItem;
+  imageData: string | null;
+  loading: boolean;
   copied: boolean;
   onClose: () => void;
   onCopy: (item: ClipboardItem) => void;
 }
 
-export function ImagePreviewModal({ item, copied, onClose, onCopy }: ImagePreviewModalProps) {
+export function ImagePreviewModal({
+  item,
+  imageData,
+  loading,
+  copied,
+  onClose,
+  onCopy,
+}: ImagePreviewModalProps) {
   const closeButtonRef = useRef<HTMLButtonElement>(null);
+  const fileSize = formatFileSize(item.fileSize);
 
   useEffect(() => {
     const previousOverflow = document.body.style.overflow;
@@ -70,8 +80,13 @@ export function ImagePreviewModal({ item, copied, onClose, onCopy }: ImagePrevie
         </header>
 
         <div className="image-preview-stage">
-          {item.imageData ? (
-            <img src={item.imageData} alt={item.favoriteName || "剪贴板图片预览"} draggable={false} />
+          {loading ? (
+            <div className="image-preview-loading" role="status">
+              <span className="image-preview-spinner" aria-hidden="true" />
+              <p>正在载入原图…</p>
+            </div>
+          ) : imageData ? (
+            <img src={imageData} alt={item.favoriteName || "剪贴板图片预览"} draggable={false} />
           ) : (
             <div className="image-preview-missing">
               <HiOutlinePhoto aria-hidden="true" />
@@ -90,9 +105,10 @@ export function ImagePreviewModal({ item, copied, onClose, onCopy }: ImagePrevie
             )}
             {item.imageWidth && item.imageHeight && (
               <span>
-                {item.imageWidth} × {item.imageHeight} px
+                {item.imageWidth} × {item.imageHeight}
               </span>
             )}
+            {fileSize && <span>{fileSize}</span>}
             <span>
               <HiOutlineClock aria-hidden="true" />
               {fullTimestamp(item.createdAt)}

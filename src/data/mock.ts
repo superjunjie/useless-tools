@@ -122,6 +122,7 @@ function makeItem(input: {
   imagePath?: string | null;
   imageWidth?: number | null;
   imageHeight?: number | null;
+  fileSize?: number | null;
   fileCount?: number | null;
 }): ClipboardItem {
   return {
@@ -134,9 +135,11 @@ function makeItem(input: {
     favorite: input.favorite ?? false,
     favoriteName: input.favoriteName ?? null,
     imagePath: input.imagePath ?? null,
+    thumbnailData: input.imageData ?? null,
     imageData: input.imageData ?? null,
     imageWidth: input.imageWidth ?? null,
     imageHeight: input.imageHeight ?? null,
+    fileSize: input.fileSize ?? null,
     fileCount: input.fileCount ?? null,
     contentHash: `demo-${input.id}`,
   };
@@ -164,6 +167,7 @@ export function createMockItems(now = Date.now()): ClipboardItem[] {
       imagePath: "clipboard-images/demo-02.png",
       imageWidth: 900,
       imageHeight: 600,
+      fileSize: 251_904,
     }),
     makeItem({
       id: "demo-03",
@@ -209,6 +213,7 @@ export function createMockItems(now = Date.now()): ClipboardItem[] {
       imagePath: "clipboard-images/demo-07.png",
       imageWidth: 900,
       imageHeight: 600,
+      fileSize: 196_608,
     }),
     makeItem({
       id: "demo-08",
@@ -252,6 +257,7 @@ export function createMockItems(now = Date.now()): ClipboardItem[] {
       imagePath: "clipboard-images/demo-12.png",
       imageWidth: 900,
       imageHeight: 600,
+      fileSize: 327_680,
     }),
     makeItem({
       id: "demo-13",
@@ -303,6 +309,7 @@ export function createMockItems(now = Date.now()): ClipboardItem[] {
       imagePath: "clipboard-images/demo-18.png",
       imageWidth: 900,
       imageHeight: 600,
+      fileSize: 214_016,
     }),
     makeItem({
       id: "demo-19",
@@ -347,6 +354,7 @@ export function createMockItems(now = Date.now()): ClipboardItem[] {
       imagePath: "clipboard-images/demo-23.png",
       imageWidth: 900,
       imageHeight: 600,
+      fileSize: 180_224,
     }),
     makeItem({
       id: "demo-24",
