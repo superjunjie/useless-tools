@@ -17,6 +17,7 @@ import { Sidebar } from "./components/Sidebar";
 import { SkeletonList } from "./components/SkeletonList";
 import { Toast } from "./components/Toast";
 import { Topbar } from "./components/Topbar";
+import { WindowControls } from "./components/WindowControls";
 import {
   clearUnfavorited,
   copyClipboardItem,
@@ -356,10 +357,10 @@ function App() {
   const listPeriod = getListPeriodLabel(items);
   return (
     <div className="app-shell">
+      <WindowControls />
       <Sidebar total={counts.all} />
 
       <main className="workspace" ref={workspaceRef}>
-        <div className="window-drag-strip" data-tauri-drag-region aria-hidden="true" />
         <Topbar
           monitoring={monitoring}
           monitoringBusy={monitoringBusy}

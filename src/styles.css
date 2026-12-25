@@ -16,6 +16,7 @@
   --line: #eadbd4;
   --card: rgba(255, 250, 247, 0.74);
   --serif: "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "SimSun", serif;
+  --window-titlebar-height: 34px;
 }
 
 * {
@@ -76,6 +77,77 @@ select:focus-visible {
   height: 100vh;
   overflow: hidden;
   background: #fbf5ef;
+}
+
+/* ---------- Window chrome (Windows overlay titlebar) ---------- */
+
+.titlebar-drag-region {
+  position: fixed;
+  top: 0;
+  right: 0;
+  left: 0;
+  z-index: 300;
+  height: var(--window-titlebar-height);
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.window-controls {
+  position: fixed;
+  top: 4px;
+  right: 7px;
+  z-index: 310;
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+.window-control {
+  display: grid;
+  width: 38px;
+  height: 26px;
+  padding: 0;
+  border: 0;
+  border-radius: 9px;
+  place-items: center;
+  background: transparent;
+  color: rgba(106, 76, 78, 0.72);
+  cursor: pointer;
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
+}
+
+.window-control svg {
+  width: 15px;
+  height: 15px;
+  overflow: visible;
+  fill: none;
+  stroke: currentColor;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+  stroke-width: 1.25;
+}
+
+.window-control:hover {
+  background: rgba(143, 86, 86, 0.12);
+  color: #3a2226;
+}
+
+.window-control:active {
+  background: rgba(143, 86, 86, 0.19);
+}
+
+.window-control--close:hover {
+  background: #cf445b;
+  color: #fffaf7;
+}
+
+.window-control--close:active {
+  background: #b9384e;
+  color: #fffaf7;
 }
 
 /* ---------- Sidebar ---------- */
@@ -391,15 +463,6 @@ select:focus-visible {
   content: "";
   opacity: 0.16;
   pointer-events: none;
-}
-
-.window-drag-strip {
-  position: absolute;
-  top: 0;
-  right: 0;
-  left: 0;
-  z-index: 25;
-  height: 30px;
 }
 
 .topbar {
