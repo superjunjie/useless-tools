@@ -14,7 +14,7 @@
   --berry-dark: #ad2f45;
   --berry-soft: #f4d7d8;
   --line: #eadbd4;
-  --card: rgba(255, 250, 247, 0.74);
+  --card: rgba(255, 250, 247, 0.86);
   --serif: "Songti SC", "STSong", "Noto Serif CJK SC", "Source Han Serif SC", "SimSun", serif;
   --window-titlebar-height: 34px;
 }
@@ -430,28 +430,11 @@ select:focus-visible {
   flex-direction: column;
   height: 100vh;
   padding: 0 36px;
-  overflow: hidden auto;
+  overflow: hidden;
   background:
     radial-gradient(ellipse 54% 49% at 93% -2%, rgba(235, 157, 162, 0.36), transparent 67%),
     radial-gradient(ellipse 38% 32% at 58% 106%, rgba(247, 207, 189, 0.28), transparent 70%),
     linear-gradient(135deg, #fdf9f5 0%, #fbf3ed 46%, #f7e8e2 100%);
-  scrollbar-color: #dbc7c0 transparent;
-  scrollbar-width: thin;
-}
-
-.workspace::-webkit-scrollbar {
-  width: 8px;
-}
-
-.workspace::-webkit-scrollbar-track {
-  background: transparent;
-}
-
-.workspace::-webkit-scrollbar-thumb {
-  border: 2px solid transparent;
-  border-radius: 99px;
-  background: #dbc7c0;
-  background-clip: padding-box;
 }
 
 .workspace::before {
@@ -614,12 +597,14 @@ select:focus-visible {
   position: relative;
   z-index: 2;
   display: flex;
-  flex: 1 0 auto;
+  flex: 1 1 0;
+  min-height: 0;
   flex-direction: column;
 }
 
 .toolbar-row {
   display: flex;
+  flex: none;
   align-items: center;
   justify-content: space-between;
   gap: 12px;
@@ -826,6 +811,7 @@ select:focus-visible {
 
 .list-heading {
   display: flex;
+  flex: none;
   align-items: flex-end;
   justify-content: space-between;
   gap: 12px;
@@ -908,9 +894,31 @@ select:focus-visible {
 }
 
 .clipboard-content {
+  flex: 1 1 auto;
   min-height: 0;
-  flex: 1 0 auto;
+  margin: -4px -10px 0 -4px;
+  padding: 4px 10px 18px 4px;
+  overflow-x: hidden;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  scrollbar-color: #dbc7c0 transparent;
+  scrollbar-width: thin;
   transition: opacity 0.16s ease;
+}
+
+.clipboard-content::-webkit-scrollbar {
+  width: 8px;
+}
+
+.clipboard-content::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+.clipboard-content::-webkit-scrollbar-thumb {
+  border: 2px solid transparent;
+  border-radius: 99px;
+  background: #dbc7c0;
+  background-clip: padding-box;
 }
 
 .clipboard-content.is-refreshing {
@@ -922,6 +930,28 @@ select:focus-visible {
   display: flex;
   flex-direction: column;
   gap: 9px;
+}
+
+.clip-list--enter-fade {
+  animation: listEnterFade 0.32s cubic-bezier(0.2, 0.78, 0.3, 1) backwards;
+}
+
+.clip-list--enter-next {
+  animation: listEnterNext 0.34s cubic-bezier(0.2, 0.78, 0.3, 1) backwards;
+}
+
+.clip-list--enter-prev {
+  animation: listEnterPrev 0.34s cubic-bezier(0.2, 0.78, 0.3, 1) backwards;
+}
+
+.clip-list--exit-next {
+  pointer-events: none;
+  animation: listExitNext 0.17s cubic-bezier(0.45, 0, 0.9, 0.45) both;
+}
+
+.clip-list--exit-prev {
+  pointer-events: none;
+  animation: listExitPrev 0.17s cubic-bezier(0.45, 0, 0.9, 0.45) both;
 }
 
 /* ---------- Clipboard cards ---------- */
@@ -940,9 +970,8 @@ select:focus-visible {
   box-shadow:
     0 4px 14px rgba(119, 70, 67, 0.035),
     inset 0 1px 0 rgba(255, 255, 255, 0.62);
-  backdrop-filter: blur(6px);
   cursor: pointer;
-  animation: cardIn 0.26s cubic-bezier(0.2, 0.78, 0.3, 1) both;
+  animation: cardIn 0.26s cubic-bezier(0.2, 0.78, 0.3, 1) backwards;
   transition:
     transform 0.18s ease,
     background 0.18s ease,
@@ -968,6 +997,26 @@ select:focus-visible {
 
 .clip-card:nth-child(6) {
   animation-delay: 0.125s;
+}
+
+.clip-card:nth-child(7) {
+  animation-delay: 0.15s;
+}
+
+.clip-card:nth-child(8) {
+  animation-delay: 0.175s;
+}
+
+.clip-card:nth-child(9) {
+  animation-delay: 0.2s;
+}
+
+.clip-card:nth-child(10) {
+  animation-delay: 0.225s;
+}
+
+.clip-card:nth-child(n + 11) {
+  animation-delay: 0.24s;
 }
 
 .clip-card:hover {
@@ -1042,6 +1091,81 @@ select:focus-visible {
 .clip-media--document {
   background: #ede9f8;
   color: #6658a5;
+}
+
+.clip-media--file-pdf {
+  background: #fbe3e6;
+  color: #c53b52;
+}
+
+.clip-media--file-word {
+  background: #e2eefb;
+  color: #326fb5;
+}
+
+.clip-media--file-spreadsheet {
+  background: #dff1e6;
+  color: #2f8054;
+}
+
+.clip-media--file-presentation {
+  background: #fce9d6;
+  color: #c0671b;
+}
+
+.clip-media--file-text {
+  background: #f0e9e4;
+  color: #76635e;
+}
+
+.clip-media--file-archive {
+  background: #f8edcf;
+  color: #a36b1a;
+}
+
+.clip-media--file-executable {
+  background: #e8e9f2;
+  color: #555b83;
+}
+
+.clip-media--file-code {
+  background: #dcf1ef;
+  color: #1d7d83;
+}
+
+.clip-media--file-image {
+  background: #fae3ee;
+  color: #b44777;
+}
+
+.clip-media--file-design {
+  background: #f1e2f8;
+  color: #8b46a1;
+}
+
+.clip-media--file-video {
+  background: #e9e4fa;
+  color: #6551b4;
+}
+
+.clip-media--file-audio {
+  background: #fbe3e9;
+  color: #b34a65;
+}
+
+.clip-media--file-ebook {
+  background: #e0f1ec;
+  color: #2c7a68;
+}
+
+.clip-media--file-database {
+  background: #e2eaf7;
+  color: #4164a0;
+}
+
+.clip-media--file-font {
+  background: #f5e8df;
+  color: #8d5a3d;
 }
 
 .clip-media--link {
@@ -1265,10 +1389,10 @@ select:focus-visible {
 /* ---------- Pagination ---------- */
 
 .pagination-dock {
-  position: sticky;
-  bottom: 0;
+  position: relative;
   z-index: 12;
-  margin: auto -36px 0;
+  flex: none;
+  margin: 0 -36px;
   padding: 0 36px;
   border-top: 1px solid rgba(220, 197, 188, 0.56);
   background: rgba(255, 250, 246, 0.82);
@@ -2315,6 +2439,61 @@ select:focus-visible {
   }
 }
 
+@keyframes listEnterFade {
+  from {
+    opacity: 0;
+    transform: translate3d(0, 9px, 0) scale(0.992);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+}
+
+@keyframes listEnterNext {
+  from {
+    opacity: 0;
+    transform: translate3d(20px, 4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes listEnterPrev {
+  from {
+    opacity: 0;
+    transform: translate3d(-20px, 4px, 0);
+  }
+  to {
+    opacity: 1;
+    transform: translate3d(0, 0, 0);
+  }
+}
+
+@keyframes listExitNext {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(-22px, 0, 0) scale(0.992);
+  }
+}
+
+@keyframes listExitPrev {
+  from {
+    opacity: 1;
+    transform: translate3d(0, 0, 0) scale(1);
+  }
+  to {
+    opacity: 0;
+    transform: translate3d(22px, 0, 0) scale(0.992);
+  }
+}
+
 @keyframes backdropIn {
   from {
     opacity: 0;
@@ -2433,10 +2612,6 @@ select:focus-visible {
 
   .sidebar-footer {
     padding: 0;
-  }
-
-  .window-drag-strip {
-    left: 78px;
   }
 
   .workspace {

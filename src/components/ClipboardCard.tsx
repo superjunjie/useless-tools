@@ -3,24 +3,39 @@ import type { IconType } from "react-icons";
 import { FaFigma, FaGithub } from "react-icons/fa6";
 import {
   HiOutlineArrowTopRightOnSquare,
+  HiOutlineArchiveBox,
+  HiOutlineBars3BottomLeft,
+  HiOutlineBookOpen,
   HiOutlineBolt,
   HiOutlineCheck,
+  HiOutlineCircleStack,
+  HiOutlineCodeBracketSquare,
+  HiOutlineCommandLine,
+  HiOutlineDocument,
   HiOutlineDocumentDuplicate,
   HiOutlineDocumentText,
+  HiOutlineFilm,
   HiOutlineFolder,
+  HiOutlineLanguage,
   HiOutlineLink,
+  HiOutlineMusicalNote,
+  HiOutlinePaintBrush,
   HiOutlinePencilSquare,
   HiOutlinePhoto,
+  HiOutlinePresentationChartBar,
   HiOutlineStar,
+  HiOutlineTableCells,
   HiOutlineTrash,
   HiStar,
 } from "react-icons/hi2";
 import { getLinkIcon } from "../lib/backend";
 import {
   KIND_LABELS,
+  type DocumentCategory,
   deriveFavoriteName,
   fileNameFromPath,
   folderFromPath,
+  getDocumentCategory,
   getDocumentPaths,
   getLinkInfo,
   relativeTime,
@@ -44,6 +59,25 @@ const KIND_ICONS: Record<ClipboardKind, IconType> = {
   link: HiOutlineLink,
   image: HiOutlinePhoto,
   document: HiOutlineFolder,
+};
+
+const DOCUMENT_ICONS: Record<DocumentCategory, IconType> = {
+  pdf: HiOutlineDocumentText,
+  word: HiOutlineDocument,
+  spreadsheet: HiOutlineTableCells,
+  presentation: HiOutlinePresentationChartBar,
+  text: HiOutlineBars3BottomLeft,
+  archive: HiOutlineArchiveBox,
+  executable: HiOutlineCommandLine,
+  code: HiOutlineCodeBracketSquare,
+  image: HiOutlinePhoto,
+  design: HiOutlinePaintBrush,
+  video: HiOutlineFilm,
+  audio: HiOutlineMusicalNote,
+  ebook: HiOutlineBookOpen,
+  database: HiOutlineCircleStack,
+  font: HiOutlineLanguage,
+  generic: HiOutlineFolder,
 };
 
 function textParts(content: string): { title: string; description: string } {
@@ -118,10 +152,14 @@ export function ClipboardCard({
   onPreview,
   onOpenLink,
 }: ClipboardCardProps) {
-  const KindIcon = KIND_ICONS[item.kind];
   const favoriteName = item.favorite ? item.favoriteName || deriveFavoriteName(item) : null;
   const linkInfo = item.kind === "link" ? getLinkInfo(item.content) : null;
   const documentPaths = getDocumentPaths(item);
+  const documentCategory =
+    item.kind === "document"
+      ? getDocumentCategory(documentPaths[0] ?? item.title ?? "")
+      : null;
+  const KindIcon = documentCategory ? DOCUMENT_ICONS[documentCategory] : KIND_ICONS[item.kind];
   const textContent = item.kind === "text" ? textParts(item.content) : null;
   const linkHost = linkInfo?.host ?? "网页链接";
   const documentTitle =
@@ -190,7 +228,12 @@ export function ClipboardCard({
           </span>
         </button>
       ) : (
-        <span className={`clip-media clip-media--${item.kind}`} aria-hidden="true">
+        <span
+          className={`clip-media clip-media--${item.kind} ${
+            documentCategory ? `clip-media--file-${documentCategory}` : ""
+          }`}
+          aria-hidden="true"
+        >
           <KindIcon />
         </span>
       )}

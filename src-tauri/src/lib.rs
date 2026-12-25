@@ -2,7 +2,7 @@ use std::{
     collections::hash_map::DefaultHasher,
     fs,
     hash::{Hash, Hasher},
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
     process::Command,
     sync::{
@@ -23,17 +23,19 @@ use tauri::{AppHandle, Emitter, Manager, State};
 use url::Url;
 
 const HISTORY_FILE: &str = "clipboard_history.json";
+const HISTORY_BACKUP_DIR: &str = "uselessToolsBackup";
 const IMAGES_DIR: &str = "clipboard-images";
 const LINK_ICONS_DIR: &str = "link-icons";
 const HISTORY_LIMIT: usize = 1000;
 const MAX_PAGE_SIZE: u32 = 50;
 const THUMBNAIL_SIZE: u32 = 240;
 const FAVICON_MAX_BYTES: usize = 512 * 1024;
+const FAVICON_HTML_MAX_BYTES: usize = 512 * 1024;
+const FAVICON_ICON_CANDIDATE_LIMIT: usize = 8;
 const FAVICON_CACHE_TTL: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 const CLIPBOARD_UPDATED_EVENT: &str = "clipboard-updated";
 const DEFAULT_SOURCE: &str = "系统剪贴板";
-const FAVICON_USER_AGENT: &str =
-    "Mozilla/5.0 (compatible; uselessTools; +https://github.com/superjunjie/useless-tools)";
+const FAVICON_USER_AGENT: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 uselessTools/0.2";
 
 static ID_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -103,6 +105,7 @@ struct HistoryStore {
     data_dir: PathBuf,
     images_dir: PathBuf,
     link_icons_dir: PathBuf,
+    backup_path: Option<PathBuf>,
 }
 
 struct AppState {
@@ -207,25 +210,152 @@ fn matches_query(item: &ClipboardItem, query: &str) -> bool {
             .contains(query)
 }
 
+fn parse_history_items(bytes: &[u8]) -> Option<Vec<ClipboardItem>> {
+    let bytes = bytes.strip_prefix(&[0xEF, 0xBB, 0xBF]).unwrap_or(bytes);
+    let value: serde_json::Value = serde_json::from_slice(bytes).ok()?;
+    let entries = match value {
+        serde_json::Value::Array(entries) => entries,
+        serde_json::Value::Object(mut object) => object
+            .remove("items")
+            .and_then(|items| items.as_array().cloned())?,
+        _ => return None,
+    };
+    Some(
+        entries
+            .into_iter()
+            .filter_map(|entry| serde_json::from_value::<ClipboardItem>(entry).ok())
+            .collect(),
+    )
+}
+
+fn merge_history_items(
+    primary: Vec<ClipboardItem>,
+    backup: Vec<ClipboardItem>,
+) -> Vec<ClipboardItem> {
+    let mut merged = primary;
+    for item in merged.iter_mut() {
+        if item.content_hash.is_empty() {
+            item.content_hash = hash_parts(&item.kind, item.content.as_bytes());
+        }
+    }
+
+    for mut item in backup {
+        if item.content_hash.is_empty() {
+            item.content_hash = hash_parts(&item.kind, item.content.as_bytes());
+        }
+        if let Some(existing) = merged
+            .iter_mut()
+            .find(|existing| existing.content_hash == item.content_hash)
+        {
+            if item.favorite {
+                existing.favorite = true;
+                if existing.favorite_name.is_none() {
+                    existing.favorite_name = item.favorite_name;
+                }
+            }
+            if existing.kind == "image" {
+                let primary_image_missing = existing
+                    .image_path
+                    .as_deref()
+                    .map(|path| !Path::new(path).exists())
+                    .unwrap_or(true);
+                let backup_image_exists = item
+                    .image_path
+                    .as_deref()
+                    .map(|path| Path::new(path).exists())
+                    .unwrap_or(false);
+                if primary_image_missing && backup_image_exists {
+                    existing.image_path = item.image_path;
+                    existing.thumbnail_path = item.thumbnail_path;
+                }
+            }
+        } else {
+            merged.push(item);
+        }
+    }
+    merged
+}
+
+fn atomic_write(path: &Path, bytes: &[u8]) -> Result<(), String> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)
+            .map_err(|error| format!("无法创建数据目录：{error}"))?;
+    }
+    let temp_path = path.with_file_name(format!(
+        "{}.tmp",
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or("clipboard_history")
+    ));
+    let write_result = (|| -> std::io::Result<()> {
+        let mut file = fs::File::create(&temp_path)?;
+        file.write_all(bytes)?;
+        file.sync_all()
+    })();
+    if let Err(error) = write_result {
+        let _ = fs::remove_file(&temp_path);
+        return Err(format!("无法写入剪贴板历史：{error}"));
+    }
+    if let Err(error) = fs::rename(&temp_path, path) {
+        let _ = fs::remove_file(&temp_path);
+        return Err(format!("无法替换剪贴板历史文件：{error}"));
+    }
+    Ok(())
+}
+
 impl HistoryStore {
     fn load(app: &AppHandle) -> Self {
         let data_dir = app
             .path()
             .app_data_dir()
             .unwrap_or_else(|_| std::env::temp_dir().join("com.superjunjie.uselesstools"));
-        Self::from_dir(data_dir)
+        let backup_path = app
+            .path()
+            .local_data_dir()
+            .ok()
+            .map(|directory| directory.join(HISTORY_BACKUP_DIR).join(HISTORY_FILE))
+            .filter(|path| *path != data_dir.join(HISTORY_FILE));
+        Self::from_dir_with_backup(data_dir, backup_path)
     }
 
-    fn from_dir(data_dir: PathBuf) -> Self {
+    fn from_dir_with_backup(data_dir: PathBuf, backup_path: Option<PathBuf>) -> Self {
         let images_dir = data_dir.join(IMAGES_DIR);
         let link_icons_dir = data_dir.join(LINK_ICONS_DIR);
         let _ = fs::create_dir_all(&images_dir);
         let _ = fs::create_dir_all(&link_icons_dir);
 
-        let mut items: Vec<ClipboardItem> = fs::read_to_string(data_dir.join(HISTORY_FILE))
-            .ok()
-            .and_then(|contents| serde_json::from_str(&contents).ok())
-            .unwrap_or_default();
+        let history_path = data_dir.join(HISTORY_FILE);
+        let primary_bytes = fs::read(&history_path).ok();
+        let primary_items = primary_bytes
+            .as_deref()
+            .and_then(parse_history_items);
+        if let Some(bytes) = primary_bytes.as_deref() {
+            if primary_items.is_none() && !bytes.is_empty() {
+                let corrupt_path =
+                    data_dir.join(format!("clipboard_history.corrupt-{}.json", now_ms()));
+                let _ = fs::write(&corrupt_path, bytes);
+                eprintln!(
+                    "clipboard history was unreadable; preserved original at {}",
+                    corrupt_path.display()
+                );
+            }
+        }
+
+        let backup_items = backup_path
+            .as_deref()
+            .and_then(|path| fs::read(path).ok())
+            .as_deref()
+            .and_then(parse_history_items);
+        let primary_count = primary_items.as_ref().map(Vec::len).unwrap_or(0);
+        let backup_count = backup_items.as_ref().map(Vec::len).unwrap_or(0);
+        let mut items = match (primary_items, backup_items) {
+            (Some(primary), Some(backup)) => merge_history_items(primary, backup),
+            (Some(primary), None) => primary,
+            (None, Some(backup)) => backup,
+            (None, None) => Vec::new(),
+        };
+        let restored_from_backup =
+            backup_count > 0 && (primary_count == 0 || items.len() > primary_count);
 
         for item in &mut items {
             item.image_data = None;
@@ -267,21 +397,44 @@ impl HistoryStore {
         }
         items.sort_by(|left, right| right.created_at.cmp(&left.created_at));
 
-        Self {
+        let store = Self {
             items,
             data_dir,
             images_dir,
             link_icons_dir,
+            backup_path,
+        };
+        if restored_from_backup {
+            if let Err(error) = store.save() {
+                eprintln!("failed to restore clipboard history from backup: {error}");
+            }
+        } else if let Some(path) = store.backup_path.as_deref() {
+            let backup_is_missing_or_smaller =
+                backup_count < store.items.len() || !path.exists();
+            if backup_is_missing_or_smaller && !store.items.is_empty() {
+                if let Ok(serialized) = serde_json::to_vec_pretty(&store.items) {
+                    if let Err(error) = atomic_write(path, &serialized) {
+                        eprintln!("failed to sync clipboard history backup: {error}");
+                    }
+                }
+            }
         }
+        store
     }
 
     fn save(&self) -> Result<(), String> {
         fs::create_dir_all(&self.data_dir)
             .map_err(|error| format!("无法创建数据目录：{error}"))?;
-        let serialized = serde_json::to_string_pretty(&self.items)
+        let serialized = serde_json::to_vec_pretty(&self.items)
             .map_err(|error| format!("无法序列化剪贴板历史：{error}"))?;
-        fs::write(self.data_dir.join(HISTORY_FILE), serialized)
-            .map_err(|error| format!("无法保存剪贴板历史：{error}"))
+        atomic_write(&self.data_dir.join(HISTORY_FILE), &serialized)
+            .map_err(|error| format!("无法保存剪贴板历史：{error}"))?;
+        if let Some(backup_path) = self.backup_path.as_deref() {
+            if let Err(error) = atomic_write(backup_path, &serialized) {
+                eprintln!("failed to update clipboard history backup: {error}");
+            }
+        }
+        Ok(())
     }
 
     fn remove_image_file(&self, item: &ClipboardItem) {
@@ -500,16 +653,205 @@ fn favicon_candidates(raw: &str) -> Vec<String> {
     let Some(host) = parsed.host_str() else {
         return Vec::new();
     };
-    let authority = match parsed.port() {
+    let original_host = host.trim_end_matches('.').to_ascii_lowercase();
+    let primary_host = original_host
+        .strip_prefix("www.")
+        .filter(|value| !value.is_empty())
+        .unwrap_or(&original_host)
+        .to_string();
+    let authority = |host: &str| match parsed.port() {
         Some(port) => format!("{host}:{port}"),
         None => host.to_string(),
     };
 
-    let mut candidates = vec![format!("https://{authority}/favicon.ico")];
-    if parsed.scheme() == "http" {
-        candidates.push(format!("http://{authority}/favicon.ico"));
+    let mut hosts = vec![primary_host.clone()];
+    if original_host != primary_host {
+        hosts.push(original_host);
+    }
+    let schemes: &[&str] = if parsed.scheme() == "http" {
+        &["https", "http"]
+    } else {
+        &["https"]
+    };
+
+    let mut candidates = Vec::new();
+    for scheme in schemes {
+        for host in &hosts {
+            let candidate = format!("{scheme}://{}/favicon.ico", authority(host));
+            if !candidates.contains(&candidate) {
+                candidates.push(candidate);
+            }
+        }
     }
     candidates
+}
+
+fn decode_html_attribute(value: &str) -> String {
+    value
+        .replace("&amp;", "&")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x2F;", "/")
+        .replace("&#x2f;", "/")
+}
+
+fn html_tag_end(html: &str, start: usize) -> Option<usize> {
+    let bytes = html.as_bytes();
+    let mut quote = None;
+    let mut index = start;
+    while index < bytes.len() {
+        let byte = bytes[index];
+        match quote {
+            Some(active) if byte == active => quote = None,
+            Some(_) => {}
+            None if byte == b'"' || byte == b'\'' => quote = Some(byte),
+            None if byte == b'>' => return Some(index),
+            None => {}
+        }
+        index += 1;
+    }
+    None
+}
+
+fn parse_html_attributes(tag: &str) -> Vec<(String, String)> {
+    let bytes = tag.as_bytes();
+    let mut attributes = Vec::new();
+    let mut index = 5; // Skip `<link`.
+    while index < bytes.len() {
+        while index < bytes.len()
+            && (bytes[index].is_ascii_whitespace() || bytes[index] == b'/')
+        {
+            index += 1;
+        }
+        if index >= bytes.len() || bytes[index] == b'>' {
+            break;
+        }
+
+        let name_start = index;
+        while index < bytes.len()
+            && !bytes[index].is_ascii_whitespace()
+            && bytes[index] != b'='
+            && bytes[index] != b'>'
+            && bytes[index] != b'/'
+        {
+            index += 1;
+        }
+        if name_start == index {
+            index += 1;
+            continue;
+        }
+        let name = tag[name_start..index].to_ascii_lowercase();
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index >= bytes.len() || bytes[index] != b'=' {
+            attributes.push((name, String::new()));
+            continue;
+        }
+
+        index += 1;
+        while index < bytes.len() && bytes[index].is_ascii_whitespace() {
+            index += 1;
+        }
+        if index >= bytes.len() {
+            attributes.push((name, String::new()));
+            break;
+        }
+        let value = if bytes[index] == b'"' || bytes[index] == b'\'' {
+            let quote = bytes[index];
+            index += 1;
+            let value_start = index;
+            while index < bytes.len() && bytes[index] != quote {
+                index += 1;
+            }
+            let value = &tag[value_start..index];
+            if index < bytes.len() {
+                index += 1;
+            }
+            value
+        } else {
+            let value_start = index;
+            while index < bytes.len()
+                && !bytes[index].is_ascii_whitespace()
+                && bytes[index] != b'>'
+            {
+                index += 1;
+            }
+            &tag[value_start..index]
+        };
+        attributes.push((name, decode_html_attribute(value)));
+    }
+    attributes
+}
+
+fn html_icon_candidates(html: &str, base_url: &str) -> Vec<String> {
+    let Ok(base) = Url::parse(base_url) else {
+        return Vec::new();
+    };
+    let lower = html.to_ascii_lowercase();
+    let mut candidates = Vec::new();
+    let mut offset = 0;
+
+    while let Some(found) = lower[offset..].find("<link") {
+        let start = offset + found;
+        let after_name = start + 5;
+        let Some(next) = lower.as_bytes().get(after_name) else {
+            break;
+        };
+        if !next.is_ascii_whitespace() && *next != b'>' && *next != b'/' {
+            offset = after_name;
+            continue;
+        }
+        let Some(end) = html_tag_end(html, after_name) else {
+            break;
+        };
+        offset = end + 1;
+
+        let attributes = parse_html_attributes(&html[start..=end]);
+        let Some((_, rel)) = attributes.iter().find(|(name, _)| name == "rel") else {
+            continue;
+        };
+        let is_icon = rel.split_ascii_whitespace().any(|token| {
+            token.eq_ignore_ascii_case("icon")
+                || token
+                    .to_ascii_lowercase()
+                    .starts_with("apple-touch-icon")
+        });
+        if !is_icon {
+            continue;
+        }
+        let Some((_, href)) = attributes.iter().find(|(name, _)| name == "href") else {
+            continue;
+        };
+        let href = href.trim();
+        if href.is_empty() || href.to_ascii_lowercase().starts_with("data:") {
+            continue;
+        }
+        let Ok(resolved) = base.join(href) else {
+            continue;
+        };
+        if resolved.scheme() != "http" && resolved.scheme() != "https" {
+            continue;
+        }
+        let candidate = resolved.to_string();
+        if !candidates.contains(&candidate) {
+            candidates.push(candidate);
+            if candidates.len() >= FAVICON_ICON_CANDIDATE_LIMIT {
+                break;
+            }
+        }
+    }
+
+    candidates
+}
+
+fn favicon_agent() -> ureq::Agent {
+    ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(4))
+        .timeout_read(Duration::from_secs(5))
+        .timeout_write(Duration::from_secs(3))
+        .user_agent(FAVICON_USER_AGENT)
+        .build()
 }
 
 fn sniff_image_mime(bytes: &[u8]) -> Option<&'static str> {
@@ -562,14 +904,7 @@ fn read_cached_favicon(path: &Path, allow_stale: bool) -> Option<String> {
     image_data_url(&fs::read(path).ok()?)
 }
 
-fn fetch_favicon_bytes(candidates: &[String]) -> Result<Vec<u8>, String> {
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(4))
-        .timeout_read(Duration::from_secs(5))
-        .timeout_write(Duration::from_secs(3))
-        .user_agent(FAVICON_USER_AGENT)
-        .build();
-
+fn fetch_favicon_bytes(agent: &ureq::Agent, candidates: &[String]) -> Result<Vec<u8>, String> {
     let mut last_error = "无法获取网站图标".to_string();
     for candidate in candidates {
         let response = match agent
@@ -578,6 +913,10 @@ fn fetch_favicon_bytes(candidates: &[String]) -> Result<Vec<u8>, String> {
             .call()
         {
             Ok(response) => response,
+            Err(ureq::Error::Status(status, _)) => {
+                last_error = format!("图标地址返回状态码 {status}");
+                continue;
+            }
             Err(error) => {
                 last_error = format!("请求图标失败：{error}");
                 continue;
@@ -622,15 +961,72 @@ fn fetch_favicon_bytes(candidates: &[String]) -> Result<Vec<u8>, String> {
     Err(last_error)
 }
 
-fn get_or_fetch_favicon(cache_dir: &Path, candidates: &[String]) -> Result<String, String> {
-    let cache_path = favicon_cache_path(cache_dir, candidates)
+fn fetch_favicon_page(agent: &ureq::Agent, page_url: &str) -> Option<(String, String)> {
+    let response = agent
+        .get(page_url)
+        .set("Accept", "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8")
+        .call()
+        .ok()?;
+    if !(200..300).contains(&response.status()) {
+        return None;
+    }
+    if let Some(content_type) = response.header("content-type") {
+        let content_type = content_type.to_ascii_lowercase();
+        if !content_type.contains("html") && !content_type.contains("xhtml") {
+            return None;
+        }
+    }
+
+    let final_url = response.get_url().to_string();
+    let mut bytes = Vec::new();
+    response
+        .into_reader()
+        .take((FAVICON_HTML_MAX_BYTES + 1) as u64)
+        .read_to_end(&mut bytes)
+        .ok()?;
+    if bytes.is_empty() {
+        return None;
+    }
+    Some((final_url, String::from_utf8_lossy(&bytes).into_owned()))
+}
+
+fn fetch_favicon_for_page(
+    agent: &ureq::Agent,
+    page_url: &str,
+    candidates: &[String],
+) -> Result<Vec<u8>, String> {
+    let mut last_error = match fetch_favicon_bytes(agent, candidates) {
+        Ok(bytes) => return Ok(bytes),
+        Err(error) => error,
+    };
+
+    if let Some((final_url, html)) = fetch_favicon_page(agent, page_url) {
+        let discovered: Vec<String> = html_icon_candidates(&html, &final_url)
+            .into_iter()
+            .filter(|candidate| !candidates.contains(candidate))
+            .collect();
+        if !discovered.is_empty() {
+            match fetch_favicon_bytes(agent, &discovered) {
+                Ok(bytes) => return Ok(bytes),
+                Err(error) => last_error = error,
+            }
+        }
+    }
+
+    Err(last_error)
+}
+
+fn get_or_fetch_favicon(cache_dir: &Path, page_url: &str) -> Result<String, String> {
+    let candidates = favicon_candidates(page_url);
+    let cache_path = favicon_cache_path(cache_dir, &candidates)
         .ok_or_else(|| "这个链接没有可用的网站图标".to_string())?;
 
     if let Some(cached) = read_cached_favicon(&cache_path, false) {
         return Ok(cached);
     }
 
-    match fetch_favicon_bytes(candidates) {
+    let agent = favicon_agent();
+    match fetch_favicon_for_page(&agent, page_url, &candidates) {
         Ok(bytes) => {
             let _ = fs::create_dir_all(cache_dir);
             if let Err(error) = fs::write(&cache_path, &bytes) {
@@ -968,7 +1364,7 @@ fn get_link_icon(
             .map_err(|_| "剪贴板历史暂时不可用".to_string())?;
         guard.store.link_icons_dir.clone()
     };
-    get_or_fetch_favicon(&cache_dir, &candidates)
+    get_or_fetch_favicon(&cache_dir, &url)
 }
 
 #[tauri::command]
@@ -1298,6 +1694,7 @@ mod tests {
             data_dir,
             images_dir,
             link_icons_dir,
+            backup_path: None,
         }
     }
 
@@ -1407,6 +1804,39 @@ mod tests {
         );
         assert!(favicon_candidates("javascript:alert(1)").is_empty());
         assert!(favicon_candidates("not a link").is_empty());
+        assert_eq!(
+            favicon_candidates("https://www.opencode.ai/console/usage"),
+            vec![
+                "https://opencode.ai/favicon.ico".to_string(),
+                "https://www.opencode.ai/favicon.ico".to_string()
+            ]
+        );
+    }
+
+    #[test]
+    fn discovers_declared_icons_from_page_html() {
+        let html = r#"
+            <html><head>
+              <link rel="preload" as="image" href="/hero.png">
+              <link rel="icon" type="image/svg+xml" href="/assets/logo.svg?v=2&amp;theme=light">
+              <link rel="shortcut icon" href='/favicon-32.png'>
+              <link rel="mask-icon" href="/mask.svg">
+              <link rel="apple-touch-icon" href="https://cdn.example.com/touch.png">
+              <LINK REL="icon" HREF="data:image/png;base64,AAAA">
+              <link rel="stylesheet" href="/site.css">
+            </head></html>
+        "#;
+        assert_eq!(
+            html_icon_candidates(html, "https://www.example.com/docs/start?q=1"),
+            vec![
+                "https://www.example.com/assets/logo.svg?v=2&theme=light".to_string(),
+                "https://www.example.com/favicon-32.png".to_string(),
+                "https://cdn.example.com/touch.png".to_string()
+            ]
+        );
+        assert!(
+            html_icon_candidates("<html><head></head></html>", "https://example.com").is_empty()
+        );
     }
 
     #[test]
@@ -1433,8 +1863,8 @@ mod tests {
         let png_header = [0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0, 0, 0, 0];
         fs::write(&cache_path, png_header).expect("write cache fixture");
 
-        let data_url =
-            get_or_fetch_favicon(&store.link_icons_dir, &candidates).expect("cached favicon");
+        let data_url = get_or_fetch_favicon(&store.link_icons_dir, "https://opencode.ai/docs")
+            .expect("cached favicon");
         assert!(data_url.starts_with("data:image/png;base64,"));
         let _ = fs::remove_dir_all(store.data_dir);
     }
@@ -1484,17 +1914,106 @@ mod tests {
     fn fetches_and_caches_opencode_favicon() {
         let store = temp_store(Vec::new());
         let candidates = favicon_candidates("https://opencode.ai/docs");
-        let first =
-            get_or_fetch_favicon(&store.link_icons_dir, &candidates).expect("fetch favicon");
+        let first = get_or_fetch_favicon(&store.link_icons_dir, "https://opencode.ai/docs")
+            .expect("fetch favicon");
         assert!(first.starts_with("data:image/"));
 
         let cache_path =
             favicon_cache_path(&store.link_icons_dir, &candidates).expect("cache path");
         assert!(cache_path.exists());
 
-        let second =
-            get_or_fetch_favicon(&store.link_icons_dir, &candidates).expect("cached favicon");
+        let second = get_or_fetch_favicon(&store.link_icons_dir, "https://opencode.ai/docs")
+            .expect("cached favicon");
         assert_eq!(first, second);
         let _ = fs::remove_dir_all(store.data_dir);
+    }
+
+    #[test]
+    fn restores_history_from_backup_after_update_reset() {
+        let store = temp_store(Vec::new());
+        let history_path = store.data_dir.join(HISTORY_FILE);
+        let backup_path = store.data_dir.join("backup-check").join(HISTORY_FILE);
+        let old_item = ClipboardItem {
+            favorite: true,
+            favorite_name: Some("旧收藏".to_string()),
+            ..test_item("old", "text", "更新前的历史", false)
+        };
+        let new_item = test_item("new", "link", "https://opencode.ai/docs", false);
+
+        fs::write(
+            &history_path,
+            serde_json::to_vec_pretty(&vec![new_item.clone()]).expect("serialize primary"),
+        )
+        .expect("write reset primary");
+        atomic_write(
+            &backup_path,
+            &serde_json::to_vec_pretty(&vec![old_item.clone()]).expect("serialize backup"),
+        )
+        .expect("write backup");
+
+        let recovered =
+            HistoryStore::from_dir_with_backup(store.data_dir.clone(), Some(backup_path.clone()));
+        assert_eq!(recovered.items.len(), 2);
+        assert!(recovered.items.iter().any(|item| item.id == "old" && item.favorite));
+        assert!(recovered.items.iter().any(|item| item.id == "new"));
+
+        let restored_primary: Vec<ClipboardItem> =
+            serde_json::from_slice(&fs::read(&history_path).expect("read restored primary"))
+                .expect("parse restored primary");
+        let mirrored_backup: Vec<ClipboardItem> =
+            serde_json::from_slice(&fs::read(&backup_path).expect("read mirrored backup"))
+                .expect("parse mirrored backup");
+        assert_eq!(restored_primary.len(), 2);
+        assert_eq!(mirrored_backup.len(), 2);
+        assert!(!history_path.with_file_name("clipboard_history.json.tmp").exists());
+        let _ = fs::remove_dir_all(store.data_dir);
+    }
+
+    #[test]
+    fn recovers_from_unreadable_history_and_preserves_corrupt_copy() {
+        let store = temp_store(Vec::new());
+        let history_path = store.data_dir.join(HISTORY_FILE);
+        let backup_path = store.data_dir.join("backup-check").join(HISTORY_FILE);
+        let old_item = test_item("old", "text", "可恢复的历史", false);
+        fs::write(&history_path, b"{ not valid history").expect("write corrupt history");
+        atomic_write(
+            &backup_path,
+            &serde_json::to_vec_pretty(&vec![old_item]).expect("serialize backup"),
+        )
+        .expect("write backup");
+
+        let recovered =
+            HistoryStore::from_dir_with_backup(store.data_dir.clone(), Some(backup_path));
+        assert_eq!(recovered.items.len(), 1);
+        assert_eq!(recovered.items[0].content, "可恢复的历史");
+        let corrupt_copies = fs::read_dir(&store.data_dir)
+            .expect("read data dir")
+            .filter_map(Result::ok)
+            .filter(|entry| {
+                entry
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("clipboard_history.corrupt-")
+            })
+            .count();
+        assert_eq!(corrupt_copies, 1);
+        let restored = parse_history_items(&fs::read(&history_path).expect("read restored"))
+            .expect("restored history is valid");
+        assert_eq!(restored.len(), 1);
+        let _ = fs::remove_dir_all(store.data_dir);
+    }
+
+    #[test]
+    fn parser_recovers_valid_items_and_skips_bad_entries() {
+        let first = serde_json::to_value(test_item("a", "text", "保留这条", false)).unwrap();
+        let second = serde_json::to_value(test_item("b", "link", "https://example.com", false)).unwrap();
+        let mut bytes = vec![0xEF, 0xBB, 0xBF];
+        bytes.extend(
+            serde_json::to_vec(&serde_json::json!([first, { "id": "broken" }, second])).unwrap(),
+        );
+        let parsed = parse_history_items(&bytes).expect("parse partial recovery");
+        assert_eq!(parsed.len(), 2);
+        assert_eq!(parsed[0].content, "保留这条");
+        assert_eq!(parsed[1].content, "https://example.com");
     }
 }

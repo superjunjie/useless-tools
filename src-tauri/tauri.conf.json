@@ -16,8 +16,8 @@
         "title": "莓用良品 · uselessTools",
         "width": 1360,
         "height": 880,
-        "minWidth": 1000,
-        "minHeight": 680,
+        "minWidth": 1200,
+        "minHeight": 720,
         "center": true,
         "resizable": true,
         "fullscreen": false,
@@ -42,6 +42,11 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "windows": {
+      "nsis": {
+        "installerHooks": "installer-hooks.nsh"
+      }
+    },
     "macOS": {
       "minimumSystemVersion": "10.15"
     }

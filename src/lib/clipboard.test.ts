@@ -1,13 +1,19 @@
 import { describe, expect, it } from "vitest";
 import { createMockItems } from "../data/mock";
 import {
+  DEFAULT_PAGE_SIZE,
+  PAGE_SIZE_OPTIONS,
   buildCounts,
   buildPage,
   buildPageNumbers,
   deriveFavoriteName,
   fileNameFromPath,
   formatFileSize,
+  getDocumentCategory,
+  getDocumentExtension,
+  getLinkDomain,
   getLinkInfo,
+  getLinkOrigin,
   normalizeLink,
   relativeTime,
 } from "./clipboard";
@@ -27,6 +33,21 @@ describe("clipboard helpers", () => {
       pathLabel: "/community/file/123",
     });
     expect(getLinkInfo("not-a-link")).toBeNull();
+  });
+
+  it("parses the main domain and origin independently of the link path", () => {
+    expect(getLinkDomain("https://opencode.ai/console/org_123/usage/me?tab=cost#today")).toBe(
+      "opencode.ai",
+    );
+    expect(getLinkDomain("https://www.opencode.ai/console/org_123/usage/me")).toBe(
+      "opencode.ai",
+    );
+    expect(getLinkOrigin("https://opencode.ai/console/org_123/usage/me?tab=cost")).toBe(
+      "https://opencode.ai",
+    );
+    expect(getLinkOrigin("www.example.com/docs/start")).toBe("https://www.example.com");
+    expect(getLinkDomain("not-a-link")).toBeNull();
+    expect(getLinkOrigin("not-a-link")).toBeNull();
   });
 
   it("extracts file names on POSIX and Windows paths", () => {
@@ -63,6 +84,29 @@ describe("clipboard helpers", () => {
 
 describe("clipboard pagination", () => {
   const items = createMockItems(1_800_000_000_000);
+
+  it("uses 10 / 20 / 50 records per page with 10 as the default", () => {
+    expect(PAGE_SIZE_OPTIONS).toEqual([10, 20, 50]);
+    expect(DEFAULT_PAGE_SIZE).toBe(10);
+
+    const firstPage = buildPage(items, {
+      category: "all",
+      query: "",
+      page: 1,
+      pageSize: DEFAULT_PAGE_SIZE,
+    });
+    expect(firstPage.items).toHaveLength(10);
+    expect(firstPage.totalPages).toBe(3);
+
+    const largePage = buildPage(items, {
+      category: "all",
+      query: "",
+      page: 1,
+      pageSize: 50,
+    });
+    expect(largePage.items).toHaveLength(24);
+    expect(largePage.totalPages).toBe(1);
+  });
 
   it("counts every category and favorites", () => {
     const counts = buildCounts(items);
@@ -124,5 +168,39 @@ describe("clipboard pagination", () => {
     expect(buildPageNumbers(1, 12)).toEqual([1, 2, "ellipsis", 12]);
     expect(buildPageNumbers(6, 12)).toEqual([1, "ellipsis", 5, 6, 7, "ellipsis", 12]);
     expect(buildPageNumbers(12, 12)).toEqual([1, "ellipsis", 11, 12]);
+  });
+});
+
+describe("document type detection", () => {
+  it("extracts extensions from file paths", () => {
+    expect(getDocumentExtension("C:\\Users\\demo\\年度报告.PDF")).toBe("pdf");
+    expect(getDocumentExtension("/Users/demo/archive.tar.gz")).toBe("gz");
+    expect(getDocumentExtension("/Users/demo/Makefile")).toBe("");
+    expect(getDocumentExtension("/Users/demo/.env")).toBe("");
+  });
+
+  it.each([
+    ["预算表.xlsx", "spreadsheet"],
+    ["合同.docx", "word"],
+    ["发布会.pptx", "presentation"],
+    ["项目计划.pdf", "pdf"],
+    ["更新日志.md", "text"],
+    ["素材包.zip", "archive"],
+    ["安装程序.exe", "executable"],
+    ["组件.tsx", "code"],
+    ["封面.png", "image"],
+    ["海报.psd", "design"],
+    ["录屏.mp4", "video"],
+    ["配乐.flac", "audio"],
+    ["电子书.epub", "ebook"],
+    ["数据.sqlite3", "database"],
+    ["字体.woff2", "font"],
+  ])("maps %s to the %s document category", (path, category) => {
+    expect(getDocumentCategory(path)).toBe(category);
+  });
+
+  it("falls back to the generic folder category for unknown files", () => {
+    expect(getDocumentCategory("C:\\Users\\demo\\资料")).toBe("generic");
+    expect(getDocumentCategory("C:\\Users\\demo\\archive.unknown")).toBe("generic");
   });
 });

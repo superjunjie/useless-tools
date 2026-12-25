@@ -30,7 +30,12 @@ import {
   setMonitoring,
   subscribeClipboardUpdates,
 } from "./lib/backend";
-import { emptyCounts, truncateText } from "./lib/clipboard";
+import {
+  DEFAULT_PAGE_SIZE,
+  PAGE_SIZE_OPTIONS,
+  emptyCounts,
+  truncateText,
+} from "./lib/clipboard";
 import type {
   CategoryKey,
   ClipboardItem,
@@ -39,8 +44,19 @@ import type {
   ToastTone,
 } from "./types";
 
-const PAGE_SIZE_OPTIONS = [6, 10, 15];
-const DEFAULT_PAGE_SIZE = PAGE_SIZE_OPTIONS[0];
+type ListMotion = "fade" | "next" | "prev";
+type ListPhase = "idle" | "exiting" | "waiting" | "entering";
+
+const CATEGORY_ORDER: CategoryKey[] = [
+  "all",
+  "text",
+  "link",
+  "image",
+  "document",
+  "favorite",
+];
+const FILTER_EXIT_MS = 170;
+const FILTER_ENTER_LOCK_MS = 360;
 
 interface FavoriteDialogState {
   item: ClipboardItem;
@@ -65,12 +81,17 @@ function getListPeriodLabel(items: ClipboardItem[], now = Date.now()): string {
 
 function App() {
   const [category, setCategory] = useState<CategoryKey>("all");
+  const [tabSelection, setTabSelection] = useState<CategoryKey>("all");
+  const [listPhase, setListPhase] = useState<ListPhase>("idle");
+  const [exitMotion, setExitMotion] = useState<"next" | "prev">("next");
   const [query, setQuery] = useState("");
   const [debouncedQuery, setDebouncedQuery] = useState("");
   const [page, setPage] = useState(1);
   const [pageSize, setPageSize] = useState(DEFAULT_PAGE_SIZE);
   const [reloadToken, setReloadToken] = useState(0);
   const [data, setData] = useState<ClipboardPage | null>(null);
+  const [dataKey, setDataKey] = useState("");
+  const [listMotion, setListMotion] = useState<ListMotion>("fade");
   const [loading, setLoading] = useState(true);
   const [monitoring, setMonitoringState] = useState(true);
   const [monitoringBusy, setMonitoringBusy] = useState(false);
@@ -86,7 +107,12 @@ function App() {
   const [toast, setToast] = useState<ToastMessage | null>(null);
 
   const searchInputRef = useRef<HTMLInputElement>(null);
-  const workspaceRef = useRef<HTMLElement>(null);
+  const listViewportRef = useRef<HTMLDivElement>(null);
+  const pendingMotionRef = useRef<ListMotion>("fade");
+  const pendingCategoryRef = useRef<CategoryKey | null>(null);
+  const previousCategoryRef = useRef<CategoryKey>("all");
+  const listPhaseRef = useRef<ListPhase>("idle");
+  const transitionTimerRef = useRef<number | null>(null);
   const requestSequence = useRef(0);
   const previewRequest = useRef(0);
   const toastTimer = useRef<number | null>(null);
@@ -112,9 +138,15 @@ function App() {
     setPreviewLoading(false);
   }, []);
 
+  function updateListPhase(nextPhase: ListPhase) {
+    listPhaseRef.current = nextPhase;
+    setListPhase(nextPhase);
+  }
+
   useEffect(() => {
     if (query === debouncedQuery) return;
     const timer = window.setTimeout(() => {
+      pendingMotionRef.current = "fade";
       setDebouncedQuery(query);
       setPage(1);
     }, 220);
@@ -135,10 +167,24 @@ function App() {
       .then((result) => {
         if (cancelled || sequence !== requestSequence.current) return;
         setData(result);
+        setDataKey(JSON.stringify([category, debouncedQuery, result.pageSize, result.page]));
+        setListMotion(pendingMotionRef.current);
+        if (listPhaseRef.current === "waiting") {
+          updateListPhase("entering");
+          if (transitionTimerRef.current) window.clearTimeout(transitionTimerRef.current);
+          transitionTimerRef.current = window.setTimeout(() => {
+            if (listPhaseRef.current === "entering") updateListPhase("idle");
+          }, FILTER_ENTER_LOCK_MS);
+        }
         if (result.page !== page) setPage(result.page);
       })
       .catch((error) => {
         if (cancelled || sequence !== requestSequence.current) return;
+        if (listPhaseRef.current === "waiting") {
+          pendingCategoryRef.current = null;
+          setTabSelection(previousCategoryRef.current);
+          updateListPhase("idle");
+        }
         showToast(errorMessage(error), "error");
       })
       .finally(() => {
@@ -183,37 +229,88 @@ function App() {
     () => () => {
       if (toastTimer.current) window.clearTimeout(toastTimer.current);
       if (copiedTimer.current) window.clearTimeout(copiedTimer.current);
+      if (transitionTimerRef.current) window.clearTimeout(transitionTimerRef.current);
     },
     [],
   );
 
-  const scrollWorkspaceTop = () => {
-    workspaceRef.current?.scrollTo({ top: 0, behavior: "smooth" });
+  const scrollListToTop = (instant = false) => {
+    listViewportRef.current?.scrollTo({
+      top: 0,
+      behavior: instant ? "auto" : "smooth",
+    });
   };
 
   function handleCategoryChange(nextCategory: CategoryKey) {
-    setCategory(nextCategory);
-    setPage(1);
-    scrollWorkspaceTop();
+    if (listPhaseRef.current === "exiting" || listPhaseRef.current === "waiting") return;
+    if (nextCategory === tabSelection) return;
+
+    if (transitionTimerRef.current) {
+      window.clearTimeout(transitionTimerRef.current);
+      transitionTimerRef.current = null;
+    }
+
+    const fromIndex = CATEGORY_ORDER.indexOf(category);
+    const toIndex = CATEGORY_ORDER.indexOf(nextCategory);
+    const direction = toIndex >= fromIndex ? "next" : "prev";
+    pendingMotionRef.current = direction;
+    setExitMotion(direction);
+    previousCategoryRef.current = category;
+    pendingCategoryRef.current = nextCategory;
+    setTabSelection(nextCategory);
+
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) {
+      pendingCategoryRef.current = null;
+      updateListPhase("idle");
+      setCategory(nextCategory);
+      setPage(1);
+      scrollListToTop(true);
+      return;
+    }
+
+    updateListPhase("exiting");
+    transitionTimerRef.current = window.setTimeout(() => {
+      transitionTimerRef.current = null;
+      const targetCategory = pendingCategoryRef.current;
+      pendingCategoryRef.current = null;
+      if (!targetCategory) {
+        updateListPhase("idle");
+        return;
+      }
+      updateListPhase("waiting");
+      setCategory(targetCategory);
+      setPage(1);
+      scrollListToTop(true);
+    }, FILTER_EXIT_MS);
   }
 
   function handlePageChange(nextPage: number) {
+    pendingMotionRef.current = nextPage > page ? "next" : nextPage < page ? "prev" : "fade";
     setPage(nextPage);
-    scrollWorkspaceTop();
+    scrollListToTop();
   }
 
   function handlePageSizeChange(nextPageSize: number) {
+    pendingMotionRef.current = "fade";
     setPageSize(nextPageSize);
     setPage(1);
-    scrollWorkspaceTop();
+    scrollListToTop();
   }
 
   function handleResetFilters() {
+    if (transitionTimerRef.current) {
+      window.clearTimeout(transitionTimerRef.current);
+      transitionTimerRef.current = null;
+    }
+    pendingCategoryRef.current = null;
+    updateListPhase("idle");
+    pendingMotionRef.current = "fade";
     setQuery("");
     setDebouncedQuery("");
+    setTabSelection("all");
     setCategory("all");
     setPage(1);
-    scrollWorkspaceTop();
+    scrollListToTop();
   }
 
   async function handleToggleMonitoring() {
@@ -360,7 +457,7 @@ function App() {
       <WindowControls />
       <Sidebar total={counts.all} />
 
-      <main className="workspace" ref={workspaceRef}>
+      <main className="workspace">
         <Topbar
           monitoring={monitoring}
           monitoringBusy={monitoringBusy}
@@ -369,7 +466,11 @@ function App() {
 
         <section className="content-panel" aria-label="剪贴板历史列表">
           <div className="toolbar-row">
-            <CategoryTabs active={category} counts={counts} onChange={handleCategoryChange} />
+            <CategoryTabs
+              active={tabSelection}
+              counts={counts}
+              onChange={handleCategoryChange}
+            />
             <div className="toolbar-actions">
               <label className="search-box" htmlFor="clipboard-search">
                 <HiOutlineMagnifyingGlass aria-hidden="true" />
@@ -433,7 +534,10 @@ function App() {
             </div>
           </div>
 
-          <div className={`clipboard-content ${isRefreshing ? "is-refreshing" : ""}`}>
+          <div
+            className={`clipboard-content ${isRefreshing ? "is-refreshing" : ""}`}
+            ref={listViewportRef}
+          >
             {!data ? (
               loading ? (
                 <SkeletonList />
@@ -452,8 +556,12 @@ function App() {
               />
             ) : (
               <div
-                className="clip-list"
-                key={`${category}-${debouncedQuery}-${pageSize}-${data.page}`}
+                className={`clip-list ${
+                  listPhase === "exiting" || listPhase === "waiting"
+                    ? `clip-list--exit-${exitMotion}`
+                    : `clip-list--enter-${listMotion}`
+                }`}
+                key={dataKey}
               >
                 {items.map((item) => (
                   <ClipboardCard

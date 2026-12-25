@@ -7,7 +7,8 @@ import type {
   PageQuery,
 } from "../types";
 
-export const PAGE_SIZE = 6;
+export const PAGE_SIZE_OPTIONS = [10, 20, 50] as const;
+export const DEFAULT_PAGE_SIZE: number = PAGE_SIZE_OPTIONS[0];
 
 export function emptyCounts(): CategoryCounts {
   return { all: 0, text: 0, link: 0, image: 0, document: 0, favorite: 0 };
@@ -90,6 +91,28 @@ export function normalizeLink(raw: string): string | null {
   return null;
 }
 
+export function getLinkOrigin(raw: string): string | null {
+  const href = normalizeLink(raw);
+  if (!href) return null;
+  try {
+    const url = new URL(href);
+    return url.origin === "null" ? null : url.origin;
+  } catch {
+    return null;
+  }
+}
+
+export function getLinkDomain(raw: string): string | null {
+  const href = normalizeLink(raw);
+  if (!href) return null;
+  try {
+    const hostname = new URL(href).hostname.toLocaleLowerCase().replace(/^www\./i, "");
+    return hostname || null;
+  } catch {
+    return null;
+  }
+}
+
 export interface LinkInfo {
   href: string;
   host: string;
@@ -137,6 +160,74 @@ export function getDocumentPaths(item: ClipboardItem): string[] {
     .split(/\r?\n/)
     .map((path) => path.trim())
     .filter(Boolean);
+}
+
+export type DocumentCategory =
+  | "pdf"
+  | "word"
+  | "spreadsheet"
+  | "presentation"
+  | "text"
+  | "archive"
+  | "executable"
+  | "code"
+  | "image"
+  | "design"
+  | "video"
+  | "audio"
+  | "ebook"
+  | "database"
+  | "font"
+  | "generic";
+
+const DOCUMENT_EXTENSIONS: Array<[Exclude<DocumentCategory, "generic">, readonly string[]]> = [
+  ["pdf", ["pdf"]],
+  ["word", ["doc", "docx", "docm", "dot", "dotx", "rtf", "odt", "pages", "wps"]],
+  ["spreadsheet", ["xls", "xlsx", "xlsm", "xlsb", "xlt", "xltx", "csv", "tsv", "ods", "numbers", "et"]],
+  ["presentation", ["ppt", "pptx", "pptm", "pps", "ppsx", "pot", "potx", "odp", "key", "dps"]],
+  ["text", ["txt", "text", "md", "markdown", "mdx", "log", "rst", "adoc", "asciidoc", "tex"]],
+  ["archive", ["zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "zst", "lz", "lz4", "cab", "arj", "iso", "dmg"]],
+  [
+    "executable",
+    ["exe", "msi", "msix", "msixbundle", "appx", "appxbundle", "com", "bat", "cmd", "scr", "dll", "sys", "ps1", "sh", "bash", "zsh", "fish", "appimage", "apk", "deb", "rpm"],
+  ],
+  [
+    "code",
+    [
+      "js", "mjs", "cjs", "jsx", "ts", "tsx", "py", "pyw", "rb", "php", "java", "kt", "kts", "swift", "go",
+      "rs", "c", "h", "cc", "cpp", "cxx", "hpp", "hh", "cs", "fs", "fsx", "vb", "html", "htm", "xhtml", "css",
+      "scss", "sass", "less", "styl", "vue", "svelte", "astro", "json", "jsonc", "json5", "yaml", "yml", "toml",
+      "xml", "xsd", "xsl", "xslt", "ini", "cfg", "conf", "env", "sql", "graphql", "gql", "proto", "dockerfile",
+      "makefile", "cmake", "gradle", "lock",
+    ],
+  ],
+  [
+    "image",
+    ["png", "jpg", "jpeg", "jfif", "gif", "webp", "bmp", "svg", "ico", "tif", "tiff", "heic", "heif", "avif", "raw", "cr2", "cr3", "nef", "arw", "dng", "orf", "rw2"],
+  ],
+  ["design", ["psd", "psb", "ai", "eps", "xd", "sketch", "fig", "indd", "indt", "cdr", "afdesign", "afphoto"]],
+  ["video", ["mp4", "m4v", "mkv", "mov", "avi", "wmv", "webm", "flv", "f4v", "mpg", "mpeg", "mpe", "3gp", "3g2", "ts", "mts", "m2ts", "vob", "ogv", "rm", "rmvb"]],
+  ["audio", ["mp3", "wav", "wave", "flac", "aac", "ogg", "oga", "m4a", "m4b", "wma", "opus", "aiff", "aif", "alac", "mid", "midi", "amr", "ape"]],
+  ["ebook", ["epub", "mobi", "azw", "azw3", "fb2", "djvu", "cbz", "cbr"]],
+  ["database", ["db", "db3", "sqlite", "sqlite3", "mdb", "accdb", "parquet", "feather", "arrow", "avro"]],
+  ["font", ["ttf", "otf", "woff", "woff2", "eot", "fon"]],
+];
+
+const DOCUMENT_CATEGORY_BY_EXTENSION = new Map<string, DocumentCategory>(
+  DOCUMENT_EXTENSIONS.flatMap(([category, extensions]) =>
+    extensions.map((extension) => [extension, category] as const),
+  ),
+);
+
+export function getDocumentExtension(path: string): string {
+  const name = fileNameFromPath(path);
+  const dot = name.lastIndexOf(".");
+  if (dot <= 0 || dot === name.length - 1) return "";
+  return name.slice(dot + 1).toLowerCase();
+}
+
+export function getDocumentCategory(path: string): DocumentCategory {
+  return DOCUMENT_CATEGORY_BY_EXTENSION.get(getDocumentExtension(path)) ?? "generic";
 }
 
 export function truncateText(value: string, maxLength: number): string {

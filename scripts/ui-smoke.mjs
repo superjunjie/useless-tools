@@ -209,9 +209,14 @@ async function main() {
   await cdp("Page.navigate", { url: APP_URL });
 
   await waitFor(
-    `document.querySelectorAll(".clip-card").length === 6 &&
-     document.querySelector(".pagination-summary")?.textContent.includes("1–6")`,
+    `document.querySelectorAll(".clip-card").length === 10 &&
+     document.querySelector(".pagination-summary")?.textContent.includes("1–10")`,
     "initial clipboard page",
+  );
+  assert(
+    (await evaluate(`getComputedStyle(document.querySelector(".clip-list")).animationName`)) ===
+      "listEnterFade",
+    "initial list should use the fade-in motion",
   );
   assert(
     (await text(".topbar h1")) === "你复制过的，都在这儿。",
@@ -242,15 +247,27 @@ async function main() {
     logoBackground === "rgba(0, 0, 0, 0)" || logoBackground === "transparent",
     `brand logo wrapper should be transparent, got ${logoBackground}`,
   );
-  await sleep(450);
+  await sleep(650);
   console.log("Screenshots:", await screenshot("useless-tools-home.png"));
 
   // Image category + preview dialog.
   await clickByText(".category-tab", "图片");
+  assert(
+    (await evaluate(
+      `document.querySelector(".clip-list")?.classList.contains("clip-list--exit-next") &&
+       getComputedStyle(document.querySelector(".clip-list")).animationName === "listExitNext"`,
+    )) === true,
+    "switching to a later tab should move the old list out to the left first",
+  );
   await waitFor(
     `document.querySelectorAll(".clip-card").length === 5 &&
      document.querySelector(".toolbar-count, .list-heading-main p")?.textContent.includes("共 5 条")`,
     "image category",
+  );
+  assert(
+    (await evaluate(`getComputedStyle(document.querySelector(".clip-list")).animationName`)) ===
+      "listEnterNext",
+    "category switch should move the next filtered list in from the right",
   );
   await click(".clip-card .clip-media-button");
   await waitFor(`Boolean(document.querySelector(".image-preview-dialog"))`, "image preview modal");
@@ -283,10 +300,15 @@ async function main() {
   );
   await clickByText(".category-tab", "全部");
   await waitFor(
-    `document.querySelectorAll(".clip-card").length === 6 &&
+    `document.querySelectorAll(".clip-card").length === 10 &&
      document.querySelector(".category-tab.is-active")?.textContent.includes("全部") &&
      Boolean(document.querySelector('.clip-card button[aria-label="收藏"]'))`,
     "all category",
+  );
+  assert(
+    (await evaluate(`getComputedStyle(document.querySelector(".clip-list")).animationName`)) ===
+      "listEnterPrev",
+    "switching back to an earlier tab should move the filtered list in from the left",
   );
 
   // Favorite with custom name.
@@ -360,35 +382,63 @@ async function main() {
   );
   await click(".search-clear");
   await waitFor(
-    `document.querySelectorAll(".clip-card").length === 6 &&
+    `document.querySelectorAll(".clip-card").length === 10 &&
      document.querySelector(".pagination-summary")?.textContent.includes("共 24 条") &&
      document.querySelector(".list-heading-main h2")?.textContent === "今天"`,
     "search to be cleared",
   );
 
   // Pagination.
+  const pageSizeOptions = await evaluate(
+    `[...document.querySelectorAll(".page-size-control option")].map((option) => option.value)`,
+  );
+  assert(
+    JSON.stringify(pageSizeOptions) === JSON.stringify(["10", "20", "50"]),
+    `page size options should be 10 / 20 / 50, got ${JSON.stringify(pageSizeOptions)}`,
+  );
   await click('button[aria-label="第 2 页"]');
   await waitFor(
-    `document.querySelector(".pagination-summary")?.textContent.includes("第 7–12 条")`,
+    `document.querySelector(".pagination-summary")?.textContent.includes("第 11–20 条")`,
     "second page",
   );
-  assert((await count(".clip-card")) === 6, "second page should contain six cards");
+  assert((await count(".clip-card")) === 10, "second page should contain ten cards");
+  assert(
+    (await evaluate(`getComputedStyle(document.querySelector(".clip-list")).animationName`)) ===
+      "listEnterNext",
+    "next page should slide in from the right",
+  );
   await click('button[aria-label="第 1 页"]');
   await waitFor(
-    `document.querySelector(".pagination-summary")?.textContent.includes("第 1–6 条")`,
+    `document.querySelector(".pagination-summary")?.textContent.includes("第 1–10 条")`,
     "back to first page",
+  );
+  assert(
+    (await evaluate(`getComputedStyle(document.querySelector(".clip-list")).animationName`)) ===
+      "listEnterPrev",
+    "previous page should slide in from the left",
+  );
+  await setSelect(".page-size-control select", "20");
+  await waitFor(
+    `document.querySelectorAll(".clip-card").length === 20 &&
+     document.querySelector(".pagination-summary")?.textContent.includes("第 1–20 条")`,
+    "page size change to 20",
+  );
+  assert(
+    (await evaluate(`getComputedStyle(document.querySelector(".clip-list")).animationName`)) ===
+      "listEnterFade",
+    "page size change should use the fade-in motion",
+  );
+  await setSelect(".page-size-control select", "50");
+  await waitFor(
+    `document.querySelectorAll(".clip-card").length === 24 &&
+     document.querySelector(".pagination-summary")?.textContent.includes("第 1–24 条")`,
+    "page size change to 50",
   );
   await setSelect(".page-size-control select", "10");
   await waitFor(
     `document.querySelectorAll(".clip-card").length === 10 &&
      document.querySelector(".pagination-summary")?.textContent.includes("第 1–10 条")`,
-    "page size change to 10",
-  );
-  await setSelect(".page-size-control select", "6");
-  await waitFor(
-    `document.querySelectorAll(".clip-card").length === 6 &&
-     document.querySelector(".pagination-summary")?.textContent.includes("第 1–6 条")`,
-    "page size change back to 6",
+    "page size change back to 10",
   );
 
   // Pause / resume recording switch.
@@ -433,7 +483,7 @@ async function main() {
   await click(".delete-dialog .button--danger");
   await waitFor(
     `!document.querySelector(".delete-dialog") &&
-     document.querySelectorAll(".clip-card").length === 6 &&
+     document.querySelectorAll(".clip-card").length === 10 &&
      document.querySelector(".pagination-summary")?.textContent.includes("共 22 条")`,
     "favorite deletion with confirmation",
   );
