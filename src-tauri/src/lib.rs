@@ -4,16 +4,17 @@ use std::{
     hash::{Hash, Hasher},
     io::{Read, Write},
     path::{Path, PathBuf},
-    process::Command,
     sync::{
         atomic::{AtomicU64, Ordering},
         Arc, Mutex,
     },
-    thread,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+use std::{process::Command, thread};
 
 use base64::{engine::general_purpose::STANDARD, Engine as _};
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 use clipboard_rs::{
     common::RustImage, Clipboard, ClipboardContext, ClipboardHandler, ClipboardWatcher,
     ClipboardWatcherContext, RustImageData,
@@ -623,6 +624,7 @@ fn thumbnail_path_for(image_path: &Path) -> PathBuf {
     image_path.with_file_name(format!("{stem}.thumb.png"))
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn create_thumbnail_file(
     source_path: &Path,
     target_path: &Path,
@@ -641,6 +643,15 @@ fn create_thumbnail_file(
         .map_err(|error| format!("无法编码缩略图：{error}"))?;
     fs::write(target_path, buffer.get_bytes())
         .map_err(|error| format!("无法保存缩略图：{error}"))
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn create_thumbnail_file(
+    _source_path: &Path,
+    _target_path: &Path,
+    _max_size: u32,
+) -> Result<(), String> {
+    Err("移动端暂不支持生成图片缩略图".to_string())
 }
 
 fn favicon_candidates(raw: &str) -> Vec<String> {
@@ -1038,6 +1049,7 @@ fn get_or_fetch_favicon(cache_dir: &Path, page_url: &str) -> Result<String, Stri
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn read_clipboard_content(clipboard: &ClipboardContext) -> Option<CapturedClipboard> {
     if let Ok(files) = clipboard.get_files() {
         let files: Vec<String> = files
@@ -1103,6 +1115,7 @@ fn new_item(
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn capture_current_clipboard(
     clipboard: &ClipboardContext,
     state: &Arc<Mutex<AppState>>,
@@ -1229,12 +1242,14 @@ fn capture_current_clipboard(
     let _ = app.emit(CLIPBOARD_UPDATED_EVENT, ());
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 struct ClipboardMonitor {
     clipboard: ClipboardContext,
     state: Arc<Mutex<AppState>>,
     app: AppHandle,
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 impl ClipboardHandler for ClipboardMonitor {
     fn on_clipboard_change(&mut self) {
         thread::sleep(Duration::from_millis(70));
@@ -1242,6 +1257,7 @@ impl ClipboardHandler for ClipboardMonitor {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn start_clipboard_watcher(app: AppHandle, state: Arc<Mutex<AppState>>) {
     let clipboard = match ClipboardContext::new() {
         Ok(clipboard) => clipboard,
@@ -1269,7 +1285,8 @@ fn start_clipboard_watcher(app: AppHandle, state: Arc<Mutex<AppState>>) {
     watcher.start_watch();
 }
 
-fn write_item_to_clipboard(item: &ClipboardItem) -> Result<(), String> {
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+fn write_item_to_clipboard(item: &ClipboardItem, _app: &AppHandle) -> Result<(), String> {
     let clipboard = ClipboardContext::new().map_err(|error| error.to_string())?;
     match item.kind.as_str() {
         "image" => {
@@ -1302,6 +1319,23 @@ fn write_item_to_clipboard(item: &ClipboardItem) -> Result<(), String> {
         }
         _ => clipboard
             .set_text(item.content.clone())
+            .map_err(|error| format!("复制失败：{error}")),
+    }
+}
+
+#[cfg(any(target_os = "android", target_os = "ios"))]
+fn write_item_to_clipboard(item: &ClipboardItem, app: &AppHandle) -> Result<(), String> {
+    use tauri_plugin_clipboard_manager::ClipboardExt;
+
+    match item.kind.as_str() {
+        "image" => Err("移动端暂不支持将图片写回系统剪贴板".to_string()),
+        "document" => app
+            .clipboard()
+            .write_text(item.content.clone())
+            .map_err(|error| format!("复制失败：{error}")),
+        _ => app
+            .clipboard()
+            .write_text(item.content.clone())
             .map_err(|error| format!("复制失败：{error}")),
     }
 }
@@ -1432,6 +1466,7 @@ fn delete_clipboard_item(
 #[tauri::command]
 fn copy_clipboard_item(
     id: String,
+    app: AppHandle,
     state: State<'_, Arc<Mutex<AppState>>>,
 ) -> Result<(), String> {
     let state = state.inner().clone();
@@ -1450,7 +1485,7 @@ fn copy_clipboard_item(
         (item, previous)
     };
 
-    match write_item_to_clipboard(&item) {
+    match write_item_to_clipboard(&item, &app) {
         Ok(()) => Ok(()),
         Err(error) => {
             if let Ok(mut guard) = state.lock() {
@@ -1458,6 +1493,52 @@ fn copy_clipboard_item(
             }
             Err(error)
         }
+    }
+}
+
+#[tauri::command]
+fn capture_mobile_clipboard(
+    app: AppHandle,
+    state: State<'_, Arc<Mutex<AppState>>>,
+) -> Result<bool, String> {
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        use tauri_plugin_clipboard_manager::ClipboardExt;
+
+        let text = app
+            .clipboard()
+            .read_text()
+            .map_err(|error| format!("无法读取系统剪贴板：{error}"))?;
+        if text.trim().is_empty() {
+            return Ok(false);
+        }
+
+        let state = state.inner().clone();
+        let mut guard = state
+            .lock()
+            .map_err(|_| "剪贴板历史暂时不可用".to_string())?;
+        if !guard.monitoring_enabled {
+            return Ok(false);
+        }
+        let (kind, content) = classify_text(&text);
+        let signature = hash_parts(kind, content.as_bytes());
+        if guard.last_signature.as_deref() == Some(signature.as_str()) {
+            return Ok(false);
+        }
+
+        let item = new_item(kind, content, None, signature.clone(), now_ms());
+        guard.last_signature = Some(signature);
+        guard.store.upsert(item);
+        guard.store.save()?;
+        drop(guard);
+        let _ = app.emit(CLIPBOARD_UPDATED_EVENT, ());
+        Ok(true)
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = (app, state);
+        Err("仅移动端支持读取系统剪贴板".to_string())
     }
 }
 
@@ -1486,9 +1567,22 @@ fn clear_unfavorited(state: State<'_, Arc<Mutex<AppState>>>) -> Result<u32, Stri
 }
 
 #[tauri::command]
-fn open_link(url: String) -> Result<(), String> {
+fn open_link(url: String, app: AppHandle) -> Result<(), String> {
     let target = normalized_link(&url).ok_or_else(|| "这个链接格式不太对".to_string())?;
-    open_target(&target)
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        use tauri_plugin_opener::OpenerExt;
+        app.opener()
+            .open_url(target, None::<&str>)
+            .map_err(|error| format!("无法打开链接：{error}"))
+    }
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    {
+        let _ = &app;
+        open_in_browser(&target)
+    }
 }
 
 #[tauri::command]
@@ -1497,6 +1591,102 @@ fn open_document(path: String) -> Result<(), String> {
         return Err("文件已移动或不存在".to_string());
     }
     open_target(&path)
+}
+
+fn is_pdf_path(path: &str) -> bool {
+    Path::new(path)
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(|extension| extension.eq_ignore_ascii_case("pdf"))
+        .unwrap_or(false)
+}
+
+#[tauri::command]
+fn open_pdf_in_browser(path: String) -> Result<(), String> {
+    if !Path::new(&path).exists() {
+        return Err("文件已移动或不存在".to_string());
+    }
+    if !is_pdf_path(&path) {
+        return Err("只能使用浏览器打开 PDF 文件".to_string());
+    }
+    let file_url =
+        Url::from_file_path(&path).map_err(|_| "PDF 文件路径无法识别".to_string())?;
+    open_in_browser(file_url.as_str())
+}
+
+#[cfg(target_os = "windows")]
+fn registry_string_value(key: &str, value_name: Option<&str>) -> Option<String> {
+    let mut command = Command::new("reg");
+    command.args(["query", key]);
+    match value_name {
+        Some(name) => {
+            command.args(["/v", name]);
+        }
+        None => {
+            command.arg("/ve");
+        }
+    }
+    let output = command.output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    stdout.lines().find_map(|line| {
+        let (index, marker_len) = line
+            .find("REG_EXPAND_SZ")
+            .map(|index| (index, "REG_EXPAND_SZ".len()))
+            .or_else(|| {
+                line.find("REG_SZ")
+                    .map(|index| (index, "REG_SZ".len()))
+            })?;
+        let value = line[index + marker_len..].trim();
+        (!value.is_empty()).then(|| value.to_string())
+    })
+}
+
+#[cfg(target_os = "windows")]
+fn executable_from_command(command: &str) -> Option<PathBuf> {
+    let command = command.trim();
+    let executable = if let Some(rest) = command.strip_prefix('"') {
+        rest.split('"').next()?
+    } else if let Some(index) = command.to_ascii_lowercase().find(".exe") {
+        &command[..index + 4]
+    } else {
+        command.split_whitespace().next()?
+    };
+    Some(PathBuf::from(executable))
+}
+
+#[cfg(target_os = "windows")]
+fn default_browser_executable() -> Option<PathBuf> {
+    let prog_id = registry_string_value(
+        r"HKCU\Software\Microsoft\Windows\Shell\Associations\UrlAssociations\https\UserChoice",
+        Some("ProgId"),
+    )
+    .or_else(|| {
+        registry_string_value(
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Explorer\UrlAssociations\https\UserChoice",
+            Some("ProgId"),
+        )
+    })?;
+    let command = registry_string_value(
+        &format!(r"HKCR\{prog_id}\shell\open\command"),
+        None,
+    )?;
+    let executable = executable_from_command(&command)?;
+    executable.exists().then_some(executable)
+}
+
+fn open_in_browser(target: &str) -> Result<(), String> {
+    #[cfg(target_os = "windows")]
+    {
+        if let Some(browser) = default_browser_executable() {
+            if let Ok(_) = Command::new(browser).arg(target).spawn() {
+                return Ok(());
+            }
+        }
+    }
+    open_target(target)
 }
 
 fn open_target(target: &str) -> Result<(), String> {
@@ -1518,13 +1708,26 @@ fn open_target(target: &str) -> Result<(), String> {
             .map_err(|error| format!("无法打开：{error}"))
     }
 
-    #[cfg(all(unix, not(target_os = "macos")))]
+    #[cfg(all(
+        unix,
+        not(any(
+            target_os = "macos",
+            target_os = "android",
+            target_os = "ios"
+        ))
+    ))]
     {
         Command::new("xdg-open")
             .arg(target)
             .spawn()
             .map(|_| ())
             .map_err(|error| format!("无法打开：{error}"))
+    }
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    {
+        let _ = target;
+        Err("移动端暂不支持打开本地文件".to_string())
     }
 
     #[cfg(not(any(target_os = "macos", target_os = "windows", unix)))]
@@ -1534,6 +1737,7 @@ fn open_target(target: &str) -> Result<(), String> {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn show_main_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.show();
@@ -1542,6 +1746,7 @@ fn show_main_window(app: &AppHandle) {
     }
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     use tauri::{
         menu::{Menu, MenuItem},
@@ -1584,44 +1789,54 @@ pub fn run() {
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let builder = builder
+        .plugin(tauri_plugin_clipboard_manager::init())
+        .plugin(tauri_plugin_opener::init());
 
-    let app = builder
-        .setup(|app| {
-            #[cfg(not(any(target_os = "android", target_os = "ios")))]
-            {
-                use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+    let builder = builder.setup(|app| {
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
+            use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
 
-                if let Err(error) = app.global_shortcut().on_shortcut(
-                    "CommandOrControl+Shift+V",
-                    |app, _shortcut, event| {
-                        if event.state == ShortcutState::Pressed {
-                            show_main_window(app);
-                        }
-                    },
-                ) {
-                    eprintln!("failed to register global shortcut: {error}");
-                }
+            if let Err(error) = app.global_shortcut().on_shortcut(
+                "CommandOrControl+Shift+V",
+                |app, _shortcut, event| {
+                    if event.state == ShortcutState::Pressed {
+                        show_main_window(app);
+                    }
+                },
+            ) {
+                eprintln!("failed to register global shortcut: {error}");
             }
+        }
 
-            let store = HistoryStore::load(app.handle());
-            let state = Arc::new(Mutex::new(AppState {
-                store,
-                last_signature: None,
-                monitoring_enabled: true,
-            }));
-            app.manage(state.clone());
+        let store = HistoryStore::load(app.handle());
+        let state = Arc::new(Mutex::new(AppState {
+            store,
+            last_signature: None,
+            monitoring_enabled: true,
+        }));
+        app.manage(state.clone());
+
+        #[cfg(not(any(target_os = "android", target_os = "ios")))]
+        {
             setup_tray(app)?;
-
             let app_handle = app.handle().clone();
             thread::spawn(move || start_clipboard_watcher(app_handle, state));
-            Ok(())
-        })
-        .on_window_event(|window, event| {
-            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
-                let _ = window.hide();
-                api.prevent_close();
-            }
-        })
+        }
+        Ok(())
+    });
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder.on_window_event(|window, event| {
+        if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+            let _ = window.hide();
+            api.prevent_close();
+        }
+    });
+
+    let app = builder
         .invoke_handler(tauri::generate_handler![
             get_clipboard_page,
             get_image_preview,
@@ -1632,7 +1847,9 @@ pub fn run() {
             set_monitoring,
             clear_unfavorited,
             open_link,
-            open_document
+            open_document,
+            open_pdf_in_browser,
+            capture_mobile_clipboard
         ])
         .build(tauri::generate_context!())
         .expect("failed to build 莓用良品");
@@ -2015,5 +2232,30 @@ mod tests {
         assert_eq!(parsed.len(), 2);
         assert_eq!(parsed[0].content, "保留这条");
         assert_eq!(parsed[1].content, "https://example.com");
+    }
+
+    #[test]
+    fn recognizes_pdf_document_paths() {
+        assert!(is_pdf_path(r"D:\Documents\年度报告.pdf"));
+        assert!(is_pdf_path("/Users/demo/SPEC.PDF"));
+        assert!(!is_pdf_path(r"D:\Documents\年度报告.docx"));
+        assert!(!is_pdf_path(r"D:\Documents\pdf"));
+    }
+
+    #[cfg(target_os = "windows")]
+    #[test]
+    fn parses_browser_paths_from_registry_commands() {
+        assert_eq!(
+            executable_from_command(
+                r#""C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe" --single-argument %1"#
+            ),
+            Some(PathBuf::from(
+                r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe"
+            ))
+        );
+        assert_eq!(
+            executable_from_command(r"C:\Program Files\Browser\browser.exe --open %1"),
+            Some(PathBuf::from(r"C:\Program Files\Browser\browser.exe"))
+        );
     }
 }

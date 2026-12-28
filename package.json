@@ -10,7 +10,9 @@
     "preview": "vite preview",
     "test": "vitest run",
     "test:ui": "node scripts/ui-smoke.mjs",
-    "tauri": "tauri"
+    "tauri": "tauri",
+    "android:dev": "tauri android dev",
+    "android:build": "tauri android build --apk --ci"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",

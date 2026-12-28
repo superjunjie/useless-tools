@@ -247,6 +247,10 @@ async function main() {
     logoBackground === "rgba(0, 0, 0, 0)" || logoBackground === "transparent",
     `brand logo wrapper should be transparent, got ${logoBackground}`,
   );
+  assert(
+    (await count('.clip-card--document button[aria-label="在浏览器中打开 PDF"]')) > 0,
+    "PDF document cards should expose an open-in-browser action",
+  );
   await sleep(650);
   console.log("Screenshots:", await screenshot("useless-tools-home.png"));
 

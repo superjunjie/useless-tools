@@ -24,6 +24,10 @@ export function isTauriRuntime(): boolean {
   );
 }
 
+export function isAndroidRuntime(): boolean {
+  return isTauriRuntime() && /Android/i.test(navigator.userAgent);
+}
+
 export function errorMessage(error: unknown): string {
   if (typeof error === "string") return error;
   if (error instanceof Error) return error.message;
@@ -102,6 +106,11 @@ export async function setMonitoring(enabled: boolean): Promise<boolean> {
   return invoke<boolean>("set_monitoring", { enabled });
 }
 
+export async function captureMobileClipboard(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>("capture_mobile_clipboard");
+}
+
 export async function clearUnfavorited(): Promise<number> {
   if (!isTauriRuntime()) {
     await delay(90);
@@ -151,6 +160,13 @@ export async function openDocument(path: string): Promise<void> {
     throw new Error("浏览器预览无法打开本地文件，请在桌面端使用");
   }
   await invoke("open_document", { path });
+}
+
+export async function openPdfInBrowser(path: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    throw new Error("浏览器预览无法打开本地 PDF，请在桌面端使用");
+  }
+  await invoke("open_pdf_in_browser", { path });
 }
 
 export async function subscribeClipboardUpdates(onUpdate: () => void): Promise<() => void> {

@@ -19,12 +19,15 @@ import { Toast } from "./components/Toast";
 import { Topbar } from "./components/Topbar";
 import { WindowControls } from "./components/WindowControls";
 import {
+  captureMobileClipboard,
   clearUnfavorited,
   copyClipboardItem,
   deleteClipboardItem,
   errorMessage,
   getClipboardPage,
   getImagePreview,
+  isAndroidRuntime,
+  openPdfInBrowser,
   openLink,
   setFavorite,
   setMonitoring,
@@ -105,6 +108,8 @@ function App() {
   const [clearing, setClearing] = useState(false);
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
+  const [mobileSyncing, setMobileSyncing] = useState(false);
+  const androidRuntime = isAndroidRuntime();
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const listViewportRef = useRef<HTMLDivElement>(null);
@@ -117,6 +122,7 @@ function App() {
   const previewRequest = useRef(0);
   const toastTimer = useRef<number | null>(null);
   const copiedTimer = useRef<number | null>(null);
+  const mobileSyncBusy = useRef(false);
 
   const showToast = useCallback((message: string, tone: ToastTone = "success") => {
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
@@ -137,6 +143,46 @@ function App() {
     setPreviewImageData(null);
     setPreviewLoading(false);
   }, []);
+
+  const handleMobileClipboardSync = useCallback(
+    async (manual = false) => {
+      if (!androidRuntime || mobileSyncBusy.current) return;
+      mobileSyncBusy.current = true;
+      if (manual) setMobileSyncing(true);
+      try {
+        const captured = await captureMobileClipboard();
+        if (captured) refresh();
+        if (manual) {
+          showToast(
+            captured ? "已读取系统剪贴板并收录" : "剪贴板没有新的内容",
+            captured ? "success" : "info",
+          );
+        }
+      } catch (error) {
+        if (manual) showToast(errorMessage(error), "error");
+      } finally {
+        mobileSyncBusy.current = false;
+        if (manual) setMobileSyncing(false);
+      }
+    },
+    [androidRuntime, refresh, showToast],
+  );
+
+  useEffect(() => {
+    if (!androidRuntime) return;
+    void handleMobileClipboardSync();
+    const handleResume = () => {
+      if (document.visibilityState === "visible") {
+        void handleMobileClipboardSync();
+      }
+    };
+    document.addEventListener("visibilitychange", handleResume);
+    window.addEventListener("focus", handleResume);
+    return () => {
+      document.removeEventListener("visibilitychange", handleResume);
+      window.removeEventListener("focus", handleResume);
+    };
+  }, [androidRuntime, handleMobileClipboardSync]);
 
   function updateListPhase(nextPhase: ListPhase) {
     listPhaseRef.current = nextPhase;
@@ -321,6 +367,7 @@ function App() {
       const saved = await setMonitoring(next);
       setMonitoringState(saved);
       showToast(saved ? "已恢复自动记录" : "已暂停自动记录", saved ? "success" : "info");
+      if (saved && androidRuntime) void handleMobileClipboardSync();
     } catch (error) {
       showToast(errorMessage(error), "error");
     } finally {
@@ -446,6 +493,14 @@ function App() {
     }
   }
 
+  async function handleOpenPdf(path: string) {
+    try {
+      await openPdfInBrowser(path);
+    } catch (error) {
+      showToast(errorMessage(error), "error");
+    }
+  }
+
   const counts = data?.counts ?? emptyCounts();
   const items = data?.items ?? [];
   const isRefreshing = loading && data !== null;
@@ -455,13 +510,22 @@ function App() {
   return (
     <div className="app-shell">
       <WindowControls />
-      <Sidebar total={counts.all} />
+      <Sidebar total={counts.all} mobile={androidRuntime} />
 
       <main className="workspace">
         <Topbar
           monitoring={monitoring}
           monitoringBusy={monitoringBusy}
           onToggleMonitoring={handleToggleMonitoring}
+          mobile={androidRuntime}
+          syncing={mobileSyncing}
+          onSyncClipboard={() => {
+            if (!monitoring) {
+              showToast("自动记录已暂停，开启后再读取剪贴板", "info");
+              return;
+            }
+            void handleMobileClipboardSync(true);
+          }}
         />
 
         <section className="content-panel" aria-label="剪贴板历史列表">
@@ -482,6 +546,9 @@ function App() {
                   onChange={(event) => setQuery(event.target.value)}
                   placeholder="搜文字、链接或「图片」…"
                   autoComplete="off"
+                  autoCapitalize="off"
+                  autoCorrect="off"
+                  enterKeyHint="search"
                   spellCheck={false}
                   aria-label="搜索剪贴板历史"
                 />
@@ -546,6 +613,7 @@ function App() {
                   category={category}
                   query={debouncedQuery}
                   onReset={handleResetFilters}
+                  mobile={androidRuntime}
                 />
               )
             ) : items.length === 0 ? (
@@ -553,6 +621,7 @@ function App() {
                 category={category}
                 query={debouncedQuery}
                 onReset={handleResetFilters}
+                mobile={androidRuntime}
               />
             ) : (
               <div
@@ -574,6 +643,7 @@ function App() {
                     onDelete={handleDeleteRequest}
                     onPreview={handlePreview}
                     onOpenLink={handleOpenLink}
+                    onOpenPdf={handleOpenPdf}
                   />
                 ))}
               </div>

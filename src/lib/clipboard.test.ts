@@ -14,6 +14,7 @@ import {
   getLinkDomain,
   getLinkInfo,
   getLinkOrigin,
+  isPdfLink,
   normalizeLink,
   relativeTime,
 } from "./clipboard";
@@ -33,6 +34,15 @@ describe("clipboard helpers", () => {
       pathLabel: "/community/file/123",
     });
     expect(getLinkInfo("not-a-link")).toBeNull();
+  });
+
+  it("recognizes PDF links regardless of case or query parameters", () => {
+    expect(isPdfLink("https://example.com/files/report.pdf")).toBe(true);
+    expect(isPdfLink("HTTPS://EXAMPLE.COM/SPEC.PDF?download=1#page=2")).toBe(true);
+    expect(isPdfLink("www.example.com/docs/manual.pdf")).toBe(true);
+    expect(isPdfLink("https://example.com/pdf/viewer")).toBe(false);
+    expect(isPdfLink("/tmp/report.pdf")).toBe(false);
+    expect(isPdfLink("not a link")).toBe(false);
   });
 
   it("parses the main domain and origin independently of the link path", () => {

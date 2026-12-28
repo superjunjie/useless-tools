@@ -113,6 +113,16 @@ export function getLinkDomain(raw: string): string | null {
   }
 }
 
+export function isPdfLink(raw: string): boolean {
+  const href = normalizeLink(raw);
+  if (!href) return false;
+  try {
+    return /\.pdf$/i.test(new URL(href).pathname);
+  } catch {
+    return false;
+  }
+}
+
 export interface LinkInfo {
   href: string;
   host: string;

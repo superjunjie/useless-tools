@@ -38,6 +38,7 @@ import {
   getDocumentCategory,
   getDocumentPaths,
   getLinkInfo,
+  isPdfLink,
   relativeTime,
   truncateText,
 } from "../lib/clipboard";
@@ -52,6 +53,7 @@ interface ClipboardCardProps {
   onDelete: (item: ClipboardItem) => void;
   onPreview: (item: ClipboardItem) => void;
   onOpenLink: (item: ClipboardItem) => void;
+  onOpenPdf: (path: string) => void;
 }
 
 const KIND_ICONS: Record<ClipboardKind, IconType> = {
@@ -151,6 +153,7 @@ export function ClipboardCard({
   onDelete,
   onPreview,
   onOpenLink,
+  onOpenPdf,
 }: ClipboardCardProps) {
   const favoriteName = item.favorite ? item.favoriteName || deriveFavoriteName(item) : null;
   const linkInfo = item.kind === "link" ? getLinkInfo(item.content) : null;
@@ -159,6 +162,11 @@ export function ClipboardCard({
     item.kind === "document"
       ? getDocumentCategory(documentPaths[0] ?? item.title ?? "")
       : null;
+  const pdfDocumentPath =
+    item.kind === "document"
+      ? documentPaths.find((path) => getDocumentCategory(path) === "pdf") ?? null
+      : null;
+  const pdfLink = item.kind === "link" && isPdfLink(item.content);
   const KindIcon = documentCategory ? DOCUMENT_ICONS[documentCategory] : KIND_ICONS[item.kind];
   const textContent = item.kind === "text" ? textParts(item.content) : null;
   const linkHost = linkInfo?.host ?? "网页链接";
@@ -294,8 +302,22 @@ export function ClipboardCard({
               event.stopPropagation();
               onOpenLink(item);
             }}
-            aria-label="打开链接"
-            data-tip="打开链接"
+            aria-label={pdfLink ? "在浏览器中打开 PDF" : "打开链接"}
+            data-tip={pdfLink ? "浏览器打开 PDF" : "打开链接"}
+          >
+            <HiOutlineArrowTopRightOnSquare aria-hidden="true" />
+          </button>
+        )}
+        {pdfDocumentPath && (
+          <button
+            className="action-btn action-btn--jump"
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpenPdf(pdfDocumentPath);
+            }}
+            aria-label="在浏览器中打开 PDF"
+            data-tip="浏览器打开 PDF"
           >
             <HiOutlineArrowTopRightOnSquare aria-hidden="true" />
           </button>
