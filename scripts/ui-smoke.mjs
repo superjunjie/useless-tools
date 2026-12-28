@@ -114,18 +114,6 @@ function setInput(selector, value) {
   })()`);
 }
 
-function setSelect(selector, value) {
-  const missingMessage = JSON.stringify(`Select not found: ${selector}`);
-  return evaluate(`(() => {
-    const element = document.querySelector(${JSON.stringify(selector)});
-    if (!element) throw new Error(${missingMessage});
-    const setter = Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value").set;
-    setter.call(element, ${JSON.stringify(value)});
-    element.dispatchEvent(new Event("change", { bubbles: true }));
-    return element.value;
-  })()`);
-}
-
 function clickByText(selector, text) {
   const missingMessage = JSON.stringify(`Element not found: ${selector} / ${text}`);
   return evaluate(`(() => {
@@ -145,6 +133,16 @@ function click(selector) {
     element.click();
     return true;
   })()`);
+}
+
+async function choosePageSize(value) {
+  await click(".page-size-trigger");
+  await waitFor(
+    `Boolean(document.querySelector('.page-size-option[data-value="${value}"]'))`,
+    `page size option ${value}`,
+  );
+  await click(`.page-size-option[data-value="${value}"]`);
+  await waitFor(`!document.querySelector(".page-size-menu")`, "page size menu to close");
 }
 
 async function screenshot(fileName) {
@@ -393,12 +391,47 @@ async function main() {
   );
 
   // Pagination.
+  await click(".page-size-trigger");
+  await waitFor(
+    `document.querySelectorAll(".page-size-option").length === 3`,
+    "page size menu",
+  );
   const pageSizeOptions = await evaluate(
-    `[...document.querySelectorAll(".page-size-control option")].map((option) => option.value)`,
+    `[...document.querySelectorAll(".page-size-option")].map((option) => option.dataset.value)`,
   );
   assert(
     JSON.stringify(pageSizeOptions) === JSON.stringify(["10", "20", "50"]),
     `page size options should be 10 / 20 / 50, got ${JSON.stringify(pageSizeOptions)}`,
+  );
+  assert(
+    (await evaluate(
+      `document.querySelector('.page-size-option[data-value="10"]')?.getAttribute("aria-selected")`,
+    )) === "true",
+    "current page size should be selected in the menu",
+  );
+  await click('.page-size-option[data-value="20"]');
+  await waitFor(`!document.querySelector(".page-size-menu")`, "page size menu to close");
+  await waitFor(
+    `document.querySelectorAll(".clip-card").length === 20 &&
+     document.querySelector(".pagination-summary")?.textContent.includes("第 1–20 条")`,
+    "page size change to 20",
+  );
+  assert(
+    (await evaluate(`getComputedStyle(document.querySelector(".clip-list")).animationName`)) ===
+      "listEnterFade",
+    "page size change should use the fade-in motion",
+  );
+  await choosePageSize("50");
+  await waitFor(
+    `document.querySelectorAll(".clip-card").length === 24 &&
+     document.querySelector(".pagination-summary")?.textContent.includes("第 1–24 条")`,
+    "page size change to 50",
+  );
+  await choosePageSize("10");
+  await waitFor(
+    `document.querySelectorAll(".clip-card").length === 10 &&
+     document.querySelector(".pagination-summary")?.textContent.includes("第 1–10 条")`,
+    "page size change back to 10",
   );
   await click('button[aria-label="第 2 页"]');
   await waitFor(
@@ -421,30 +454,6 @@ async function main() {
       "listEnterPrev",
     "previous page should slide in from the left",
   );
-  await setSelect(".page-size-control select", "20");
-  await waitFor(
-    `document.querySelectorAll(".clip-card").length === 20 &&
-     document.querySelector(".pagination-summary")?.textContent.includes("第 1–20 条")`,
-    "page size change to 20",
-  );
-  assert(
-    (await evaluate(`getComputedStyle(document.querySelector(".clip-list")).animationName`)) ===
-      "listEnterFade",
-    "page size change should use the fade-in motion",
-  );
-  await setSelect(".page-size-control select", "50");
-  await waitFor(
-    `document.querySelectorAll(".clip-card").length === 24 &&
-     document.querySelector(".pagination-summary")?.textContent.includes("第 1–24 条")`,
-    "page size change to 50",
-  );
-  await setSelect(".page-size-control select", "10");
-  await waitFor(
-    `document.querySelectorAll(".clip-card").length === 10 &&
-     document.querySelector(".pagination-summary")?.textContent.includes("第 1–10 条")`,
-    "page size change back to 10",
-  );
-
   // Pause / resume recording switch.
   assert(
     (await evaluate(`document.querySelector(".recording-control").getAttribute("aria-checked")`)) ===

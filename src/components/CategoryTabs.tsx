@@ -1,4 +1,4 @@
-import type { ComponentType } from "react";
+import { useEffect, useRef, type ComponentType } from "react";
 import {
   HiOutlineFolder,
   HiOutlineLink,
@@ -31,18 +31,57 @@ const categories: CategoryConfig[] = [
 ];
 
 export function CategoryTabs({ active, counts, onChange }: CategoryTabsProps) {
+  const tabsRef = useRef<HTMLDivElement>(null);
+  const tabRefs = useRef(new Map<CategoryKey, HTMLButtonElement>());
+
+  function centerTab(key: CategoryKey) {
+    const container = tabsRef.current;
+    const tab = tabRefs.current.get(key);
+    if (!container || !tab) return;
+    const maxScroll = container.scrollWidth - container.clientWidth;
+    if (maxScroll <= 0) return;
+
+    const containerRect = container.getBoundingClientRect();
+    const tabRect = tab.getBoundingClientRect();
+    const tabCenter =
+      tabRect.left - containerRect.left + container.scrollLeft + tabRect.width / 2;
+    const target = Math.max(0, Math.min(maxScroll, tabCenter - container.clientWidth / 2));
+    const reduceMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    container.scrollTo({
+      left: target,
+      behavior: reduceMotion ? "auto" : "smooth",
+    });
+  }
+
+  useEffect(() => {
+    centerTab(active);
+    // Only recenter when the active tab changes (including programmatic resets).
+  }, [active]);
+
   return (
-    <div className="category-tabs" role="tablist" aria-label="剪贴板内容分类">
+    <div
+      className="category-tabs"
+      role="tablist"
+      aria-label="剪贴板内容分类"
+      ref={tabsRef}
+    >
       {categories.map(({ key, label, icon: Icon }) => (
         <button
           key={key}
+          ref={(node) => {
+            if (node) tabRefs.current.set(key, node);
+            else tabRefs.current.delete(key);
+          }}
           className={`category-tab ${active === key ? "is-active" : ""} ${
             key === "favorite" ? "category-tab--favorite" : ""
           }`}
           type="button"
           role="tab"
           aria-selected={active === key}
-          onClick={() => onChange(key)}
+          onClick={() => {
+            if (key === active) centerTab(key);
+            else onChange(key);
+          }}
         >
           <Icon aria-hidden="true" />
           <span>{label}</span>

@@ -574,7 +574,8 @@ function App() {
                 title={unfavoritedCount > 0 ? "删除全部未收藏记录" : "没有可清理的未收藏记录"}
               >
                 <HiOutlineTrash aria-hidden="true" />
-                清空未收藏
+                <span className="clear-button-label clear-button-label--full">清空未收藏</span>
+                <span className="clear-button-label clear-button-label--short">清空列表</span>
               </button>
             </div>
           </div>

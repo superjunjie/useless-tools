@@ -80,6 +80,12 @@ android {
     buildFeatures {
         buildConfig = true
     }
+    packaging {
+        jniLibs {
+            // Compress native libraries inside the APK to cut download size.
+            useLegacyPackaging = true
+        }
+    }
 }
 
 kotlin {
