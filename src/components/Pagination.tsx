@@ -10,7 +10,7 @@ interface PaginationProps {
   totalPages: number;
   total: number;
   pageSize: number;
-  pageSizeOptions: number[];
+  pageSizeOptions: readonly number[];
   onChange: (page: number) => void;
   onPageSizeChange: (pageSize: number) => void;
 }

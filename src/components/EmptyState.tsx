@@ -10,6 +10,7 @@ interface EmptyStateProps {
   category: CategoryKey;
   query: string;
   onReset: () => void;
+  mobile?: boolean;
 }
 
 const categoryHints: Record<CategoryKey, string> = {
@@ -21,7 +22,16 @@ const categoryHints: Record<CategoryKey, string> = {
   favorite: "点亮记录右侧的星标，给常用内容起个顺手的名字。",
 };
 
-export function EmptyState({ category, query, onReset }: EmptyStateProps) {
+const mobileCategoryHints: Record<CategoryKey, string> = {
+  all: "在任意应用复制文字或链接，回到这里或点上方「读取剪贴板」即可收录。",
+  text: "复制一段文字，回到这里或点上方「读取剪贴板」就能收好。",
+  link: "复制一个 http 或 https 链接，就能在这里一键打开。",
+  image: "安卓端暂不支持从系统剪贴板读取图片。",
+  document: "安卓端暂不支持读取复制的文件。",
+  favorite: "点亮记录右侧的星标，给常用内容起个顺手的名字。",
+};
+
+export function EmptyState({ category, query, onReset, mobile = false }: EmptyStateProps) {
   const isSearching = Boolean(query.trim());
   return (
     <div className="empty-state">
@@ -40,7 +50,7 @@ export function EmptyState({ category, query, onReset }: EmptyStateProps) {
       <p>
         {isSearching
           ? `没有找到包含“${query.trim()}”的内容，换个关键词，或者看看全部记录。`
-          : categoryHints[category]}
+          : (mobile ? mobileCategoryHints : categoryHints)[category]}
       </p>
       <button className="empty-action" type="button" onClick={onReset}>
         {isSearching ? (

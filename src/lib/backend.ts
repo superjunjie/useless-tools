@@ -2,7 +2,13 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { createMockItems } from "../data/mock";
 import type { ClipboardItem, ClipboardPage, PageQuery } from "../types";
-import { buildPage, deriveFavoriteName, normalizeLink } from "./clipboard";
+import {
+  buildPage,
+  deriveFavoriteName,
+  getLinkDomain,
+  getLinkOrigin,
+  normalizeLink,
+} from "./clipboard";
 
 const demoItems = createMockItems();
 const linkIconRequests = new Map<string, Promise<string | null>>();
@@ -16,6 +22,10 @@ export function isTauriRuntime(): boolean {
     typeof window !== "undefined" &&
     ("__TAURI_INTERNALS__" in window || "__TAURI__" in window)
   );
+}
+
+export function isAndroidRuntime(): boolean {
+  return isTauriRuntime() && /Android/i.test(navigator.userAgent);
 }
 
 export function errorMessage(error: unknown): string {
@@ -96,6 +106,11 @@ export async function setMonitoring(enabled: boolean): Promise<boolean> {
   return invoke<boolean>("set_monitoring", { enabled });
 }
 
+export async function captureMobileClipboard(): Promise<boolean> {
+  if (!isTauriRuntime()) return false;
+  return invoke<boolean>("capture_mobile_clipboard");
+}
+
 export async function clearUnfavorited(): Promise<number> {
   if (!isTauriRuntime()) {
     await delay(90);
@@ -120,18 +135,23 @@ export async function openLink(url: string): Promise<void> {
 }
 
 export function getLinkIcon(url: string): Promise<string | null> {
-  const cached = linkIconRequests.get(url);
+  const origin = getLinkOrigin(url);
+  const domain = getLinkDomain(url);
+  if (!origin || !domain) return Promise.resolve(null);
+
+  const cached = linkIconRequests.get(domain);
   if (cached) return cached;
 
   const request = (async () => {
     if (!isTauriRuntime()) return null;
     try {
-      return await invoke<string>("get_link_icon", { url });
+      return await invoke<string>("get_link_icon", { url: origin });
     } catch {
+      linkIconRequests.delete(domain);
       return null;
     }
   })();
-  linkIconRequests.set(url, request);
+  linkIconRequests.set(domain, request);
   return request;
 }
 
@@ -140,6 +160,13 @@ export async function openDocument(path: string): Promise<void> {
     throw new Error("浏览器预览无法打开本地文件，请在桌面端使用");
   }
   await invoke("open_document", { path });
+}
+
+export async function openPdfInBrowser(path: string): Promise<void> {
+  if (!isTauriRuntime()) {
+    throw new Error("浏览器预览无法打开本地 PDF，请在桌面端使用");
+  }
+  await invoke("open_pdf_in_browser", { path });
 }
 
 export async function subscribeClipboardUpdates(onUpdate: () => void): Promise<() => void> {

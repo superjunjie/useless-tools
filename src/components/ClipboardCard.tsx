@@ -3,26 +3,42 @@ import type { IconType } from "react-icons";
 import { FaFigma, FaGithub } from "react-icons/fa6";
 import {
   HiOutlineArrowTopRightOnSquare,
+  HiOutlineArchiveBox,
+  HiOutlineBars3BottomLeft,
+  HiOutlineBookOpen,
   HiOutlineBolt,
   HiOutlineCheck,
+  HiOutlineCircleStack,
+  HiOutlineCodeBracketSquare,
+  HiOutlineCommandLine,
+  HiOutlineDocument,
   HiOutlineDocumentDuplicate,
   HiOutlineDocumentText,
+  HiOutlineFilm,
   HiOutlineFolder,
+  HiOutlineLanguage,
   HiOutlineLink,
+  HiOutlineMusicalNote,
+  HiOutlinePaintBrush,
   HiOutlinePencilSquare,
   HiOutlinePhoto,
+  HiOutlinePresentationChartBar,
   HiOutlineStar,
+  HiOutlineTableCells,
   HiOutlineTrash,
   HiStar,
 } from "react-icons/hi2";
 import { getLinkIcon } from "../lib/backend";
 import {
   KIND_LABELS,
+  type DocumentCategory,
   deriveFavoriteName,
   fileNameFromPath,
   folderFromPath,
+  getDocumentCategory,
   getDocumentPaths,
   getLinkInfo,
+  isPdfLink,
   relativeTime,
   truncateText,
 } from "../lib/clipboard";
@@ -37,6 +53,7 @@ interface ClipboardCardProps {
   onDelete: (item: ClipboardItem) => void;
   onPreview: (item: ClipboardItem) => void;
   onOpenLink: (item: ClipboardItem) => void;
+  onOpenPdf: (path: string) => void;
 }
 
 const KIND_ICONS: Record<ClipboardKind, IconType> = {
@@ -44,6 +61,25 @@ const KIND_ICONS: Record<ClipboardKind, IconType> = {
   link: HiOutlineLink,
   image: HiOutlinePhoto,
   document: HiOutlineFolder,
+};
+
+const DOCUMENT_ICONS: Record<DocumentCategory, IconType> = {
+  pdf: HiOutlineDocumentText,
+  word: HiOutlineDocument,
+  spreadsheet: HiOutlineTableCells,
+  presentation: HiOutlinePresentationChartBar,
+  text: HiOutlineBars3BottomLeft,
+  archive: HiOutlineArchiveBox,
+  executable: HiOutlineCommandLine,
+  code: HiOutlineCodeBracketSquare,
+  image: HiOutlinePhoto,
+  design: HiOutlinePaintBrush,
+  video: HiOutlineFilm,
+  audio: HiOutlineMusicalNote,
+  ebook: HiOutlineBookOpen,
+  database: HiOutlineCircleStack,
+  font: HiOutlineLanguage,
+  generic: HiOutlineFolder,
 };
 
 function textParts(content: string): { title: string; description: string } {
@@ -117,11 +153,21 @@ export function ClipboardCard({
   onDelete,
   onPreview,
   onOpenLink,
+  onOpenPdf,
 }: ClipboardCardProps) {
-  const KindIcon = KIND_ICONS[item.kind];
   const favoriteName = item.favorite ? item.favoriteName || deriveFavoriteName(item) : null;
   const linkInfo = item.kind === "link" ? getLinkInfo(item.content) : null;
   const documentPaths = getDocumentPaths(item);
+  const documentCategory =
+    item.kind === "document"
+      ? getDocumentCategory(documentPaths[0] ?? item.title ?? "")
+      : null;
+  const pdfDocumentPath =
+    item.kind === "document"
+      ? documentPaths.find((path) => getDocumentCategory(path) === "pdf") ?? null
+      : null;
+  const pdfLink = item.kind === "link" && isPdfLink(item.content);
+  const KindIcon = documentCategory ? DOCUMENT_ICONS[documentCategory] : KIND_ICONS[item.kind];
   const textContent = item.kind === "text" ? textParts(item.content) : null;
   const linkHost = linkInfo?.host ?? "网页链接";
   const documentTitle =
@@ -190,7 +236,12 @@ export function ClipboardCard({
           </span>
         </button>
       ) : (
-        <span className={`clip-media clip-media--${item.kind}`} aria-hidden="true">
+        <span
+          className={`clip-media clip-media--${item.kind} ${
+            documentCategory ? `clip-media--file-${documentCategory}` : ""
+          }`}
+          aria-hidden="true"
+        >
           <KindIcon />
         </span>
       )}
@@ -251,8 +302,22 @@ export function ClipboardCard({
               event.stopPropagation();
               onOpenLink(item);
             }}
-            aria-label="打开链接"
-            data-tip="打开链接"
+            aria-label={pdfLink ? "在浏览器中打开 PDF" : "打开链接"}
+            data-tip={pdfLink ? "浏览器打开 PDF" : "打开链接"}
+          >
+            <HiOutlineArrowTopRightOnSquare aria-hidden="true" />
+          </button>
+        )}
+        {pdfDocumentPath && (
+          <button
+            className="action-btn action-btn--jump"
+            type="button"
+            onClick={(event) => {
+              event.stopPropagation();
+              onOpenPdf(pdfDocumentPath);
+            }}
+            aria-label="在浏览器中打开 PDF"
+            data-tip="浏览器打开 PDF"
           >
             <HiOutlineArrowTopRightOnSquare aria-hidden="true" />
           </button>

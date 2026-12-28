@@ -8,9 +8,10 @@ import logoUrl from "../assets/logo.png";
 
 interface SidebarProps {
   total: number;
+  mobile?: boolean;
 }
 
-export function Sidebar({ total }: SidebarProps) {
+export function Sidebar({ total, mobile = false }: SidebarProps) {
   const shortcutKeys = /Mac|iPhone|iPad/i.test(navigator.platform)
     ? ["⌘", "⇧", "V"]
     : ["Ctrl", "Shift", "V"];
@@ -45,18 +46,28 @@ export function Sidebar({ total }: SidebarProps) {
       </nav>
 
       <div className="sidebar-bottom">
-        <div className="shortcut-card">
-          <span className="shortcut-kicker">
-            <HiOutlineBolt aria-hidden="true" />
-            快捷入口
-          </span>
-          <div className="shortcut-keys" aria-label={`快捷键 ${shortcutKeys.join(" ")}`}>
-            {shortcutKeys.map((key) => (
-              <kbd key={key}>{key}</kbd>
-            ))}
+        {mobile ? (
+          <div className="shortcut-card">
+            <span className="shortcut-kicker">
+              <HiOutlineBolt aria-hidden="true" />
+              同步方式
+            </span>
+            <p>回到应用时自动读取系统剪贴板，也可以在顶部手动读取。</p>
           </div>
-          <p>在任意地方按下，叫出剪贴板收集箱。</p>
-        </div>
+        ) : (
+          <div className="shortcut-card">
+            <span className="shortcut-kicker">
+              <HiOutlineBolt aria-hidden="true" />
+              快捷入口
+            </span>
+            <div className="shortcut-keys" aria-label={`快捷键 ${shortcutKeys.join(" ")}`}>
+              {shortcutKeys.map((key) => (
+                <kbd key={key}>{key}</kbd>
+              ))}
+            </div>
+            <p>在任意地方按下，叫出剪贴板收集箱。</p>
+          </div>
+        )}
 
         <div className="sidebar-footer">
           <span className="footer-mark">
