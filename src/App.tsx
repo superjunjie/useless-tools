@@ -1,4 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from "react";
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type TouchEvent as ReactTouchEvent,
+} from "react";
 import {
   HiOutlineArrowPath,
   HiOutlineLockClosed,
@@ -123,6 +130,9 @@ function App() {
   const toastTimer = useRef<number | null>(null);
   const copiedTimer = useRef<number | null>(null);
   const mobileSyncBusy = useRef(false);
+  const swipeStartRef = useRef<{ x: number; y: number; at: number } | null>(null);
+  const swipeSuppressClickRef = useRef(false);
+  const swipeGuardTimer = useRef<number | null>(null);
 
   const showToast = useCallback((message: string, tone: ToastTone = "success") => {
     if (toastTimer.current) window.clearTimeout(toastTimer.current);
@@ -276,6 +286,7 @@ function App() {
       if (toastTimer.current) window.clearTimeout(toastTimer.current);
       if (copiedTimer.current) window.clearTimeout(copiedTimer.current);
       if (transitionTimerRef.current) window.clearTimeout(transitionTimerRef.current);
+      if (swipeGuardTimer.current) window.clearTimeout(swipeGuardTimer.current);
     },
     [],
   );
@@ -501,6 +512,59 @@ function App() {
     }
   }
 
+  function handleContentTouchStart(event: ReactTouchEvent<HTMLElement>) {
+    if (event.touches.length !== 1) {
+      swipeStartRef.current = null;
+      return;
+    }
+    const target = event.target as HTMLElement | null;
+    if (
+      target?.closest(
+        ".toolbar-row, .pagination-dock, .category-tabs, .modal-backdrop, .page-size-menu, .page-size-backdrop, input, textarea, select, button",
+      )
+    ) {
+      swipeStartRef.current = null;
+      return;
+    }
+    const touch = event.touches[0];
+    swipeStartRef.current = { x: touch.clientX, y: touch.clientY, at: Date.now() };
+  }
+
+  function handleContentTouchEnd(event: ReactTouchEvent<HTMLElement>) {
+    const start = swipeStartRef.current;
+    swipeStartRef.current = null;
+    if (!start) return;
+    const touch = event.changedTouches[0];
+    if (!touch) return;
+    const dx = touch.clientX - start.x;
+    const dy = touch.clientY - start.y;
+    const elapsed = Date.now() - start.at;
+    if (elapsed > 700 || Math.abs(dx) < 56 || Math.abs(dx) < Math.abs(dy) * 1.4) return;
+
+    const currentIndex = CATEGORY_ORDER.indexOf(tabSelection);
+    const nextIndex = currentIndex + (dx < 0 ? 1 : -1);
+    if (nextIndex < 0 || nextIndex >= CATEGORY_ORDER.length) return;
+
+    swipeSuppressClickRef.current = true;
+    if (swipeGuardTimer.current) window.clearTimeout(swipeGuardTimer.current);
+    swipeGuardTimer.current = window.setTimeout(() => {
+      swipeSuppressClickRef.current = false;
+      swipeGuardTimer.current = null;
+    }, 450);
+    handleCategoryChange(CATEGORY_ORDER[nextIndex]);
+  }
+
+  function handleContentClickCapture(event: ReactMouseEvent<HTMLElement>) {
+    if (!swipeSuppressClickRef.current) return;
+    swipeSuppressClickRef.current = false;
+    if (swipeGuardTimer.current) {
+      window.clearTimeout(swipeGuardTimer.current);
+      swipeGuardTimer.current = null;
+    }
+    event.preventDefault();
+    event.stopPropagation();
+  }
+
   const counts = data?.counts ?? emptyCounts();
   const items = data?.items ?? [];
   const isRefreshing = loading && data !== null;
@@ -528,7 +592,16 @@ function App() {
           }}
         />
 
-        <section className="content-panel" aria-label="剪贴板历史列表">
+        <section
+          className="content-panel"
+          aria-label="剪贴板历史列表"
+          onTouchStart={handleContentTouchStart}
+          onTouchEnd={handleContentTouchEnd}
+          onTouchCancel={() => {
+            swipeStartRef.current = null;
+          }}
+          onClickCapture={handleContentClickCapture}
+        >
           <div className="toolbar-row">
             <CategoryTabs
               active={tabSelection}

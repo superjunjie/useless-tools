@@ -21,6 +21,7 @@
 
 * {
   box-sizing: border-box;
+  -webkit-tap-highlight-color: transparent;
 }
 
 html,
@@ -52,6 +53,10 @@ button:focus-visible,
 select:focus-visible {
   outline: 2px solid var(--berry);
   outline-offset: 2px;
+}
+
+button:focus:not(:focus-visible) {
+  outline: none;
 }
 
 ::selection {
@@ -668,6 +673,8 @@ select:focus-visible {
   flex-wrap: wrap;
   align-items: center;
   gap: 2px;
+  user-select: none;
+  -webkit-user-select: none;
 }
 
 .category-tab {
@@ -684,6 +691,7 @@ select:focus-visible {
   font-weight: 650;
   white-space: nowrap;
   cursor: pointer;
+  touch-action: manipulation;
   transition:
     background 0.16s ease,
     color 0.16s ease,
@@ -708,7 +716,7 @@ select:focus-visible {
 
 .category-tab.is-active {
   background: #2d2023;
-  box-shadow: 0 5px 13px rgba(45, 32, 35, 0.17);
+  box-shadow: 0 2px 6px rgba(45, 32, 35, 0.12);
   color: #fffaf7;
 }
 
@@ -740,6 +748,7 @@ select:focus-visible {
 
 .toolbar-actions {
   display: flex;
+  min-width: 0;
   flex: none;
   align-items: center;
   gap: 8px;
@@ -749,6 +758,7 @@ select:focus-visible {
 .search-box {
   display: flex;
   width: 242px;
+  min-width: 0;
   height: 36px;
   align-items: center;
   gap: 6px;
@@ -827,6 +837,7 @@ select:focus-visible {
 .clear-button {
   display: inline-flex;
   height: 36px;
+  flex: none;
   align-items: center;
   gap: 5px;
   padding: 0 12px;
@@ -2947,6 +2958,16 @@ select:focus-visible {
     display: none;
   }
 
+  .category-tab:hover:not(.is-active) {
+    background: transparent;
+    color: #745f61;
+  }
+
+  .category-tab.is-active:hover {
+    background: #2d2023;
+    color: #fffaf7;
+  }
+
   .clip-card:hover {
     transform: none;
   }
@@ -3130,6 +3151,10 @@ select:focus-visible {
     font-size: 12px;
   }
 
+  .category-tab.is-active {
+    box-shadow: 0 2px 5px rgba(45, 32, 35, 0.1);
+  }
+
   .category-count {
     font-size: 9.5px;
   }
@@ -3142,8 +3167,9 @@ select:focus-visible {
 
   .search-box {
     width: auto;
+    min-width: 0;
     height: 40px;
-    flex: 1;
+    flex: 1 1 0;
   }
 
   .search-box input {
@@ -3193,7 +3219,9 @@ select:focus-visible {
   .clipboard-content {
     margin: 0 calc(var(--mobile-gutter) * -1);
     padding: 4px var(--mobile-gutter) calc(env(safe-area-inset-bottom, 0px) + 16px);
+    overflow-x: hidden;
     scrollbar-width: none;
+    touch-action: pan-y;
     -webkit-overflow-scrolling: touch;
   }
 
@@ -3311,7 +3339,7 @@ select:focus-visible {
   }
 
   .pagination-summary {
-    order: 1;
+    order: 2;
     min-width: 0;
     flex: 1 1 auto;
     overflow: hidden;
@@ -3321,7 +3349,7 @@ select:focus-visible {
   }
 
   .page-size-control {
-    order: 2;
+    order: 3;
     margin-left: auto;
   }
 
@@ -3339,10 +3367,10 @@ select:focus-visible {
   }
 
   .pagination-controls {
-    order: 3;
+    order: 1;
     flex: 0 0 100%;
     justify-content: center;
-    margin-top: 2px;
+    margin-top: 0;
   }
 
   .pagination-stepper {
