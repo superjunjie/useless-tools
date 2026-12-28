@@ -193,15 +193,22 @@ jobs:
         run: |
           mkdir -p release-artifacts
           version=$(node -p "require('./package.json').version")
-          apk="src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk"
-          if [ ! -f "$apk" ]; then
+          for pair in "arm64:arm64-v8a" "arm:armeabi-v7a" "x86:x86" "x86_64:x86_64"; do
+            arch="${pair%%:*}"
+            abi="${pair##*:}"
+            apk="src-tauri/gen/android/app/build/outputs/apk/${arch}/release/app-${arch}-release.apk"
+            if [ -f "$apk" ]; then
+              cp "$apk" "release-artifacts/uselessTools_${version}_android-${abi}.apk"
+            fi
+          done
+          if ! compgen -G "release-artifacts/*.apk" >/dev/null; then
             apk=$(find src-tauri/gen/android/app/build/outputs/apk -type f -name '*.apk' | head -n 1)
+            if [ -z "$apk" ] || [ ! -f "$apk" ]; then
+              echo "Android APK was not generated." >&2
+              exit 1
+            fi
+            cp "$apk" "release-artifacts/uselessTools_${version}_android-arm64-v8a.apk"
           fi
-          if [ -z "$apk" ] || [ ! -f "$apk" ]; then
-            echo "Android APK was not generated." >&2
-            exit 1
-          fi
-          cp "$apk" "release-artifacts/uselessTools_${version}_android-universal.apk"
           ls -lh release-artifacts
 
       - name: Upload Android APK

@@ -12,7 +12,7 @@
     "test:ui": "node scripts/ui-smoke.mjs",
     "tauri": "tauri",
     "android:dev": "tauri android dev",
-    "android:build": "tauri android build --apk --ci"
+    "android:build": "tauri android build --apk --ci --split-per-abi"
   },
   "dependencies": {
     "@tauri-apps/api": "^2.0.0",

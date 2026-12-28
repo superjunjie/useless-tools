@@ -47,11 +47,17 @@ pnpm tauri build
 # 真机 / 模拟器调试
 pnpm android:dev
 
-# 构建通用 APK（包含 arm64-v8a / armeabi-v7a / x86 / x86_64）
+# 按 ABI 拆分构建 APK（体积更小，推荐手机安装 arm64-v8a）
 pnpm android:build
 ```
 
-APK 产物位于 `src-tauri/gen/android/app/build/outputs/apk/universal/release/app-universal-release.apk`。
+APK 产物按 ABI 分别位于 `src-tauri/gen/android/app/build/outputs/apk/<arch>/release/`：
+
+- `arm64/release/app-arm64-release.apk`（arm64-v8a，绝大多数手机推荐）
+- `arm/release/app-arm-release.apk`（armeabi-v7a，32 位旧设备）
+- `x86/release/app-x86-release.apk`、`x86_64/release/app-x86_64-release.apk`（模拟器 / x86 设备）
+
+体积优化：release 构建开启 Rust LTO、`opt-level = "s"`、单 codegen unit、去符号（strip）与 `panic = "abort"`，并在 Android 打包时压缩原生库（`useLegacyPackaging = true`），同时按 ABI 拆分避免单个安装包携带四套 CPU 架构动态库。
 
 发布签名可通过 `src-tauri/gen/android/keystore.properties` 配置（`storeFile`、`storePassword`、`keyAlias`、`keyPassword`）；未配置时会回退到 debug 签名，方便本地和 CI 直接安装测试。
 
@@ -61,7 +67,10 @@ APK 产物位于 `src-tauri/gen/android/app/build/outputs/apk/universal/release/
 
 - `uselessTools_<version>_x64-setup.exe`
 - `uselessTools_<version>_x64-portable.exe`
-- `uselessTools_<version>_android-universal.apk`
+- `uselessTools_<version>_android-arm64-v8a.apk`（推荐）
+- `uselessTools_<version>_android-armeabi-v7a.apk`
+- `uselessTools_<version>_android-x86.apk`
+- `uselessTools_<version>_android-x86_64.apk`
 
 如需为 APK 配置正式发布签名，可在仓库 Secrets 中添加 `ANDROID_KEYSTORE_BASE64`、`ANDROID_KEYSTORE_PASSWORD`、`ANDROID_KEY_ALIAS`、`ANDROID_KEY_PASSWORD`；未配置时使用 debug 签名。
 
