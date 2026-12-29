@@ -67,6 +67,27 @@ const CATEGORY_ORDER: CategoryKey[] = [
 ];
 const FILTER_EXIT_MS = 170;
 const FILTER_ENTER_LOCK_MS = 360;
+const MOBILE_FETCH_SIZE = 5000;
+const MOBILE_CARD_HEIGHT = 148;
+const MOBILE_CARD_GAP = 10;
+const MOBILE_VIRTUAL_OVERSCAN = 4;
+const MOBILE_MEDIA_QUERY = "(max-width: 760px)";
+
+function useMediaQuery(query: string): boolean {
+  const [matches, setMatches] = useState(() =>
+    typeof window !== "undefined" ? window.matchMedia(query).matches : false,
+  );
+
+  useEffect(() => {
+    const media = window.matchMedia(query);
+    const update = () => setMatches(media.matches);
+    update();
+    media.addEventListener("change", update);
+    return () => media.removeEventListener("change", update);
+  }, [query]);
+
+  return matches;
+}
 
 interface FavoriteDialogState {
   item: ClipboardItem;
@@ -116,7 +137,11 @@ function App() {
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [toast, setToast] = useState<ToastMessage | null>(null);
   const [mobileSyncing, setMobileSyncing] = useState(false);
+  const [scrollTop, setScrollTop] = useState(0);
+  const [listViewportHeight, setListViewportHeight] = useState(600);
   const androidRuntime = isAndroidRuntime();
+  const narrowViewport = useMediaQuery(MOBILE_MEDIA_QUERY);
+  const mobileList = androidRuntime || narrowViewport;
 
   const searchInputRef = useRef<HTMLInputElement>(null);
   const listViewportRef = useRef<HTMLDivElement>(null);
@@ -194,6 +219,30 @@ function App() {
     };
   }, [androidRuntime, handleMobileClipboardSync]);
 
+  function handleSyncClipboardRequest() {
+    if (!monitoring) {
+      showToast("自动记录已暂停，开启后再读取剪贴板", "info");
+      return;
+    }
+    void handleMobileClipboardSync(true);
+  }
+
+  useEffect(() => {
+    const element = listViewportRef.current;
+    if (!element) return;
+    const update = () => {
+      setListViewportHeight(element.clientHeight || window.innerHeight);
+    };
+    update();
+    if (typeof ResizeObserver === "undefined") {
+      window.addEventListener("resize", update);
+      return () => window.removeEventListener("resize", update);
+    }
+    const observer = new ResizeObserver(update);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [mobileList]);
+
   function updateListPhase(nextPhase: ListPhase) {
     listPhaseRef.current = nextPhase;
     setListPhase(nextPhase);
@@ -217,8 +266,8 @@ function App() {
     getClipboardPage({
       category,
       query: debouncedQuery,
-      page,
-      pageSize,
+      page: mobileList ? 1 : page,
+      pageSize: mobileList ? MOBILE_FETCH_SIZE : pageSize,
     })
       .then((result) => {
         if (cancelled || sequence !== requestSequence.current) return;
@@ -232,7 +281,7 @@ function App() {
             if (listPhaseRef.current === "entering") updateListPhase("idle");
           }, FILTER_ENTER_LOCK_MS);
         }
-        if (result.page !== page) setPage(result.page);
+        if (!mobileList && result.page !== page) setPage(result.page);
       })
       .catch((error) => {
         if (cancelled || sequence !== requestSequence.current) return;
@@ -250,7 +299,7 @@ function App() {
     return () => {
       cancelled = true;
     };
-  }, [category, debouncedQuery, page, pageSize, reloadToken, showToast]);
+  }, [category, debouncedQuery, mobileList, page, pageSize, reloadToken, showToast]);
 
   useEffect(() => {
     let disposed = false;
@@ -292,6 +341,7 @@ function App() {
   );
 
   const scrollListToTop = (instant = false) => {
+    setScrollTop(0);
     listViewportRef.current?.scrollTo({
       top: 0,
       behavior: instant ? "auto" : "smooth",
@@ -571,6 +621,42 @@ function App() {
   const hasQuery = debouncedQuery.trim().length > 0;
   const unfavoritedCount = Math.max(0, counts.all - counts.favorite);
   const listPeriod = getListPeriodLabel(items);
+
+  const virtualStride = MOBILE_CARD_HEIGHT + MOBILE_CARD_GAP;
+  const virtualTotalHeight =
+    items.length > 0
+      ? items.length * MOBILE_CARD_HEIGHT + (items.length - 1) * MOBILE_CARD_GAP
+      : 0;
+  const maxScrollTop = Math.max(0, virtualTotalHeight - listViewportHeight);
+  const clampedScrollTop = Math.min(Math.max(scrollTop, 0), maxScrollTop);
+  const virtualStart = Math.max(
+    0,
+    Math.floor(clampedScrollTop / virtualStride) - MOBILE_VIRTUAL_OVERSCAN,
+  );
+  const virtualEnd = Math.min(
+    items.length,
+    Math.ceil((clampedScrollTop + Math.max(listViewportHeight, 1)) / virtualStride) +
+      MOBILE_VIRTUAL_OVERSCAN,
+  );
+  const virtualItems = items.slice(virtualStart, virtualEnd);
+
+  function renderClipboardCard(item: ClipboardItem) {
+    return (
+      <ClipboardCard
+        key={item.id}
+        item={item}
+        copied={copiedId === item.id}
+        onCopy={handleCopy}
+        onFavorite={handleFavoriteAction}
+        onRename={handleRename}
+        onDelete={handleDeleteRequest}
+        onPreview={handlePreview}
+        onOpenLink={handleOpenLink}
+        onOpenPdf={handleOpenPdf}
+      />
+    );
+  }
+
   return (
     <div className="app-shell">
       <WindowControls />
@@ -583,13 +669,7 @@ function App() {
           onToggleMonitoring={handleToggleMonitoring}
           mobile={androidRuntime}
           syncing={mobileSyncing}
-          onSyncClipboard={() => {
-            if (!monitoring) {
-              showToast("自动记录已暂停，开启后再读取剪贴板", "info");
-              return;
-            }
-            void handleMobileClipboardSync(true);
-          }}
+          onSyncClipboard={handleSyncClipboardRequest}
         />
 
         <section
@@ -642,13 +722,18 @@ function App() {
               <button
                 className="clear-button"
                 type="button"
-                onClick={() => setClearDialogOpen(true)}
-                disabled={unfavoritedCount <= 0}
+                aria-disabled={unfavoritedCount <= 0}
+                onClick={() => {
+                  if (unfavoritedCount <= 0) {
+                    showToast("没有可清理的未收藏记录", "info");
+                    return;
+                  }
+                  setClearDialogOpen(true);
+                }}
                 title={unfavoritedCount > 0 ? "删除全部未收藏记录" : "没有可清理的未收藏记录"}
               >
                 <HiOutlineTrash aria-hidden="true" />
-                <span className="clear-button-label clear-button-label--full">清空未收藏</span>
-                <span className="clear-button-label clear-button-label--short">清空列表</span>
+                清空未收藏
               </button>
             </div>
           </div>
@@ -657,8 +742,16 @@ function App() {
             <div className="list-heading-main">
               <h2>{hasQuery ? "搜索结果" : listPeriod}</h2>
               <p>
-                本页 <strong>{items.length}</strong> 条 <i aria-hidden="true">/</i> 共{" "}
-                <strong>{data?.total ?? 0}</strong> 条
+                {mobileList ? (
+                  <>
+                    共 <strong>{data?.total ?? 0}</strong> 条
+                  </>
+                ) : (
+                  <>
+                    本页 <strong>{items.length}</strong> 条 <i aria-hidden="true">/</i> 共{" "}
+                    <strong>{data?.total ?? 0}</strong> 条
+                  </>
+                )}
                 {hasQuery ? ` · “${truncateText(debouncedQuery.trim(), 18)}”` : ""}
               </p>
             </div>
@@ -678,6 +771,7 @@ function App() {
           <div
             className={`clipboard-content ${isRefreshing ? "is-refreshing" : ""}`}
             ref={listViewportRef}
+            onScroll={(event) => setScrollTop(event.currentTarget.scrollTop)}
           >
             {!data ? (
               loading ? (
@@ -687,7 +781,8 @@ function App() {
                   category={category}
                   query={debouncedQuery}
                   onReset={handleResetFilters}
-                  mobile={androidRuntime}
+                  mobile={mobileList}
+                  onSyncClipboard={androidRuntime ? handleSyncClipboardRequest : undefined}
                 />
               )
             ) : items.length === 0 ? (
@@ -695,8 +790,31 @@ function App() {
                 category={category}
                 query={debouncedQuery}
                 onReset={handleResetFilters}
-                mobile={androidRuntime}
+                mobile={mobileList}
+                onSyncClipboard={androidRuntime ? handleSyncClipboardRequest : undefined}
               />
+            ) : mobileList ? (
+              <div
+                className={`clip-list clip-list--virtual ${
+                  listPhase === "exiting" || listPhase === "waiting"
+                    ? `clip-list--exit-${exitMotion}`
+                    : `clip-list--enter-${listMotion}`
+                }`}
+                key={dataKey}
+                style={{ height: `${virtualTotalHeight}px` }}
+              >
+                {virtualItems.map((item, index) => (
+                  <div
+                    className="clip-virtual-row"
+                    key={item.id}
+                    style={{
+                      transform: `translateY(${(virtualStart + index) * virtualStride}px)`,
+                    }}
+                  >
+                    {renderClipboardCard(item)}
+                  </div>
+                ))}
+              </div>
             ) : (
               <div
                 className={`clip-list ${
@@ -706,25 +824,12 @@ function App() {
                 }`}
                 key={dataKey}
               >
-                {items.map((item) => (
-                  <ClipboardCard
-                    key={item.id}
-                    item={item}
-                    copied={copiedId === item.id}
-                    onCopy={handleCopy}
-                    onFavorite={handleFavoriteAction}
-                    onRename={handleRename}
-                    onDelete={handleDeleteRequest}
-                    onPreview={handlePreview}
-                    onOpenLink={handleOpenLink}
-                    onOpenPdf={handleOpenPdf}
-                  />
-                ))}
+                {items.map(renderClipboardCard)}
               </div>
             )}
           </div>
 
-          {data && data.total > 0 && (
+          {!mobileList && data && data.total > 0 && (
             <div className="pagination-dock">
               <Pagination
                 page={data.page}
