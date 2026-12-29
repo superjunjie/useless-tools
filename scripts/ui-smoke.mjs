@@ -334,8 +334,18 @@ async function main() {
     (await text('.category-tab[aria-selected="true"] .category-count')) === "24",
     "all count stays 24",
   );
-  const favoriteCount = await text(".category-tabs .category-tab:last-child .category-count");
+  const favoriteCount = await evaluate(
+    `[...document.querySelectorAll(".category-tab")].find((tab) => tab.textContent.includes("收藏"))?.querySelector(".category-count")?.textContent.trim()`,
+  );
   assert(favoriteCount === "5", `favorite count should be 5, got ${favoriteCount}`);
+  const categoryLabels = await evaluate(
+    `[...document.querySelectorAll(".category-tab")].map((tab) => tab.querySelector("span")?.textContent.trim())`,
+  );
+  assert(
+    JSON.stringify(categoryLabels) ===
+      JSON.stringify(["全部", "收藏", "文本", "链接", "图片", "文档"]),
+    `favorite tab should follow the all tab, got ${JSON.stringify(categoryLabels)}`,
+  );
 
   // Rename favorite from the action button.
   await click('.clip-card button[aria-label="修改收藏名称"]');

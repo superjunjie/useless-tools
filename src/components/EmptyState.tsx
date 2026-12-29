@@ -53,9 +53,7 @@ export function EmptyState({
         <span className="empty-glow" />
         <span className="empty-orbit empty-orbit--one" />
         <span className="empty-orbit empty-orbit--two" />
-        <span className="empty-logo">
-          <img src={logoUrl} alt="" draggable={false} />
-        </span>
+        <img className="empty-logo" src={logoUrl} alt="" draggable={false} />
         <span className="empty-spark empty-spark--one">
           <HiOutlineSparkles />
         </span>

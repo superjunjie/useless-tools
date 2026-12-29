@@ -1749,90 +1749,63 @@ button:focus:not(:focus-visible) {
 /* ---------- Empty and skeleton states ---------- */
 
 .empty-state {
-  position: relative;
   display: flex;
   min-height: 370px;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  padding: 36px 24px;
-  overflow: hidden;
-  border: 1px solid rgba(233, 214, 207, 0.72);
-  border-radius: 24px;
-  background:
-    radial-gradient(circle at 50% 4%, rgba(244, 204, 201, 0.24), transparent 44%),
-    linear-gradient(180deg, rgba(255, 252, 249, 0.86), rgba(253, 246, 241, 0.72));
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.8),
-    0 10px 30px rgba(119, 70, 67, 0.04);
+  padding: 40px 24px;
   text-align: center;
-}
-
-.empty-state::before {
-  position: absolute;
-  inset: 8% 8% auto;
-  height: 58%;
-  background: radial-gradient(ellipse at 50% 0%, rgba(241, 196, 193, 0.22), transparent 68%);
-  content: "";
-  pointer-events: none;
 }
 
 .empty-stage {
   position: relative;
-  z-index: 1;
   display: grid;
-  width: 128px;
-  height: 128px;
+  width: 156px;
+  height: 156px;
   flex: none;
   place-items: center;
 }
 
 .empty-glow {
   position: absolute;
-  inset: 22px;
+  inset: 4px;
   border-radius: 50%;
-  background: radial-gradient(circle, #fff 0%, #fbf0ea 58%, #f6e4dd 100%);
-  box-shadow:
-    0 16px 34px rgba(115, 69, 68, 0.12),
-    inset 0 0 0 1px rgba(255, 255, 255, 0.92);
+  background: radial-gradient(
+    circle,
+    rgba(255, 255, 255, 0.78) 0%,
+    rgba(255, 248, 243, 0.42) 42%,
+    rgba(255, 248, 243, 0) 70%
+  );
+  pointer-events: none;
 }
 
 .empty-logo {
   position: relative;
   z-index: 1;
-  display: grid;
-  width: 86px;
-  height: 86px;
-  place-items: center;
-  border-radius: 27px;
-  background: rgba(255, 255, 255, 0.76);
-  box-shadow:
-    inset 0 0 0 1px rgba(255, 255, 255, 0.9),
-    0 12px 26px rgba(119, 70, 67, 0.12);
-}
-
-.empty-logo img {
-  width: 64px;
-  height: 64px;
+  display: block;
+  width: 114px;
+  height: 114px;
   object-fit: contain;
-  filter: drop-shadow(0 7px 11px rgba(70, 40, 50, 0.14));
+  background: transparent;
+  filter: drop-shadow(0 14px 20px rgba(116, 54, 64, 0.2));
 }
 
 .empty-orbit {
   position: absolute;
-  border: 1px dashed rgba(226, 197, 195, 0.78);
+  border: 1px dashed rgba(226, 197, 195, 0.65);
   border-radius: 50%;
   pointer-events: none;
 }
 
 .empty-orbit--one {
-  inset: 0;
+  inset: 2px;
   animation: slowSpin 26s linear infinite;
 }
 
 .empty-orbit--two {
   inset: -14px;
-  border-color: rgba(233, 217, 207, 0.62);
+  border-color: rgba(233, 217, 207, 0.48);
   animation: slowSpin 38s linear infinite reverse;
 }
 
@@ -1840,75 +1813,67 @@ button:focus:not(:focus-visible) {
   position: absolute;
   z-index: 2;
   display: grid;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   place-items: center;
   border-radius: 10px;
-  background: #fff;
-  box-shadow: 0 7px 16px rgba(67, 42, 51, 0.12);
-  font-size: 13px;
+  background: rgba(255, 255, 255, 0.92);
+  box-shadow: 0 7px 16px rgba(67, 42, 51, 0.1);
+  font-size: 12px;
 }
 
 .empty-spark--one {
-  top: 2px;
-  right: 2px;
+  top: 6px;
+  right: 4px;
   color: #db9b27;
   transform: rotate(8deg);
 }
 
 .empty-spark--two {
-  bottom: 8px;
-  left: 0;
+  bottom: 12px;
+  left: 2px;
   color: #408861;
   transform: rotate(-9deg);
 }
 
 .empty-kicker {
-  position: relative;
-  z-index: 1;
-  margin-top: 22px;
-  color: #b48c8a;
+  margin-top: 20px;
+  color: #b28b89;
   font-size: 8.5px;
   font-weight: 750;
-  letter-spacing: 1.4px;
+  letter-spacing: 1.6px;
 }
 
 .empty-state h2 {
-  position: relative;
-  z-index: 1;
-  margin: 8px 0 8px;
+  margin: 8px 0;
   color: #332326;
   font-family: var(--serif);
-  font-size: 21px;
+  font-size: 23px;
   font-weight: 900;
   letter-spacing: -0.3px;
 }
 
 .empty-state p {
-  position: relative;
-  z-index: 1;
-  max-width: 360px;
+  max-width: 330px;
   margin: 0;
-  color: #917d7d;
-  font-size: 11.5px;
-  line-height: 1.75;
+  color: #8d797a;
+  font-size: 12px;
+  line-height: 1.8;
 }
 
 .empty-action {
-  position: relative;
-  z-index: 1;
   display: inline-flex;
-  height: 38px;
+  height: 42px;
   align-items: center;
   gap: 6px;
   margin-top: 18px;
-  padding: 0 18px;
+  padding: 0 20px;
   border: 1px solid transparent;
   border-radius: 999px;
   background: linear-gradient(135deg, #d34a60, #bd334b);
   box-shadow: 0 8px 18px rgba(189, 51, 75, 0.22);
   color: #fff;
-  font-size: 11px;
+  font-size: 12px;
   font-weight: 700;
   cursor: pointer;
   transition:
@@ -1932,13 +1897,11 @@ button:focus:not(:focus-visible) {
 }
 
 .empty-footnote {
-  position: relative;
-  z-index: 1;
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  margin-top: 15px;
-  color: #aa9693;
+  margin-top: 16px;
+  color: #a89492;
   font-size: 10px;
 }
 
@@ -3596,43 +3559,27 @@ button:focus:not(:focus-visible) {
   .empty-state {
     min-height: 300px;
     flex: 1 1 auto;
-    padding: 30px 18px 42px;
-    border: 0;
-    border-radius: 0;
-    background: transparent;
-    box-shadow: none;
-  }
-
-  .empty-state::before {
-    inset: 6% 0 auto;
-    height: 52%;
-    background: radial-gradient(ellipse at 50% 0%, rgba(241, 196, 193, 0.26), transparent 68%);
+    padding: 22px 18px 44px;
   }
 
   .empty-stage {
-    width: 136px;
-    height: 136px;
+    width: 164px;
+    height: 164px;
   }
 
   .empty-logo {
-    width: 90px;
-    height: 90px;
-    border-radius: 28px;
-  }
-
-  .empty-logo img {
-    width: 68px;
-    height: 68px;
+    width: 122px;
+    height: 122px;
   }
 
   .empty-kicker {
-    margin-top: 22px;
+    margin-top: 18px;
     font-size: 9px;
   }
 
   .empty-state h2 {
-    margin: 8px 0 8px;
-    font-size: 22px;
+    margin: 8px 0;
+    font-size: 23px;
   }
 
   .empty-state p {
@@ -3641,14 +3588,14 @@ button:focus:not(:focus-visible) {
   }
 
   .empty-action {
-    height: 42px;
+    height: 44px;
     margin-top: 18px;
-    padding: 0 20px;
+    padding: 0 22px;
     font-size: 12.5px;
   }
 
   .empty-footnote {
-    margin-top: 16px;
+    margin-top: 14px;
     font-size: 10.5px;
   }
 

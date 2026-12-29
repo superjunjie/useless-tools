@@ -60,7 +60,7 @@ APK 产物按 ABI 分别位于 `src-tauri/gen/android/app/build/outputs/apk/<arc
 
 体积优化：release 构建开启 Rust LTO、`opt-level = "s"`、单 codegen unit、去符号（strip）与 `panic = "abort"`，并在 Android 打包时压缩原生库（`useLegacyPackaging = true`），同时按 ABI 拆分避免单个安装包携带四套 CPU 架构动态库。
 
-发布签名可通过 `src-tauri/gen/android/keystore.properties` 配置（`storeFile`、`storePassword`、`keyAlias`、`keyPassword`）；未配置时会回退到 debug 签名，方便本地和 CI 直接安装测试。
+发布签名可通过 `src-tauri/gen/android/keystore.properties` 配置（`storeFile`、`storePassword`、`keyAlias`、`keyPassword`）；未配置时会回退到 debug 签名。注意：CI 每次运行自动生成的 debug 签名并不相同，新包会因签名不一致而无法覆盖安装旧包；需要持续升级时请配置固定的发布 keystore（见下方 Secrets），已安装旧 debug 签名版本的用户需先卸载一次再安装稳定签名版本。
 
 ## 自动构建
 

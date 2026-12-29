@@ -59,11 +59,11 @@ type ListPhase = "idle" | "exiting" | "waiting" | "entering";
 
 const CATEGORY_ORDER: CategoryKey[] = [
   "all",
+  "favorite",
   "text",
   "link",
   "image",
   "document",
-  "favorite",
 ];
 const FILTER_EXIT_MS = 170;
 const FILTER_ENTER_LOCK_MS = 360;
