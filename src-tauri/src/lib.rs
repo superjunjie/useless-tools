@@ -23,12 +23,15 @@ use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager, State};
 use url::Url;
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod vault;
+
 const HISTORY_FILE: &str = "clipboard_history.json";
 const HISTORY_BACKUP_DIR: &str = "uselessToolsBackup";
 const IMAGES_DIR: &str = "clipboard-images";
 const LINK_ICONS_DIR: &str = "link-icons";
 const HISTORY_LIMIT: usize = 1000;
-const MAX_PAGE_SIZE: u32 = 50;
+const MAX_PAGE_SIZE: u32 = 5000;
 const THUMBNAIL_SIZE: u32 = 240;
 const FAVICON_MAX_BYTES: usize = 512 * 1024;
 const FAVICON_HTML_MAX_BYTES: usize = 512 * 1024;
@@ -1555,6 +1558,39 @@ fn set_monitoring(
     Ok(enabled)
 }
 
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+#[tauri::command]
+fn vault_generate_password(
+    state: State<'_, Arc<Mutex<AppState>>>,
+) -> Result<String, String> {
+    let password = vault::generate_secure_password();
+    let (kind, _) = classify_text(&password);
+    let signature = hash_parts(kind, password.as_bytes());
+    let previous_signature = {
+        let mut guard = state
+            .lock()
+            .map_err(|_| "剪贴板历史暂时不可用".to_string())?;
+        guard.last_signature.replace(signature)
+    };
+
+    let write_result = ClipboardContext::new()
+        .map_err(|error| format!("无法连接系统剪贴板：{error}"))
+        .and_then(|clipboard| {
+            clipboard
+                .set_text(password.clone())
+                .map_err(|error| format!("复制密钥到剪贴板失败：{error}"))
+        });
+
+    if let Err(error) = write_result {
+        if let Ok(mut guard) = state.lock() {
+            guard.last_signature = previous_signature;
+        }
+        return Err(error);
+    }
+
+    Ok(password)
+}
+
 #[tauri::command]
 fn clear_unfavorited(state: State<'_, Arc<Mutex<AppState>>>) -> Result<u32, String> {
     let state = state.inner().clone();
@@ -1756,7 +1792,13 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
     let show_item = MenuItem::with_id(app, "show", "打开莓用良品", true, None::<&str>)?;
     let quit_item = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&show_item, &quit_item])?;
-    let tray_icon = tauri::image::Image::from_bytes(include_bytes!("../icons/tray-icon.png"))?;
+    // macOS renders a template mask; Windows/Linux keep the colored brand icon.
+    #[cfg(target_os = "macos")]
+    let tray_icon =
+        tauri::image::Image::from_bytes(include_bytes!("../icons/tray-icon-macos.png"))?;
+    #[cfg(not(target_os = "macos"))]
+    let tray_icon =
+        tauri::image::Image::from_bytes(include_bytes!("../icons/tray-icon-windows.png"))?;
 
     TrayIconBuilder::with_id("main-tray")
         .icon_templated(tray_icon)
@@ -1786,6 +1828,11 @@ fn setup_tray(app: &tauri::App) -> tauri::Result<()> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let builder = tauri::Builder::default();
+
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder
+        .plugin(tauri_plugin_dialog::init())
+        .manage(vault::VaultState::default());
 
     #[cfg(not(any(target_os = "android", target_os = "ios")))]
     let builder = builder.plugin(tauri_plugin_global_shortcut::Builder::new().build());
@@ -1836,8 +1883,8 @@ pub fn run() {
         }
     });
 
-    let app = builder
-        .invoke_handler(tauri::generate_handler![
+    #[cfg(not(any(target_os = "android", target_os = "ios")))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
             get_clipboard_page,
             get_image_preview,
             get_link_icon,
@@ -1849,8 +1896,35 @@ pub fn run() {
             open_link,
             open_document,
             open_pdf_in_browser,
-            capture_mobile_clipboard
-        ])
+            capture_mobile_clipboard,
+            vault::vault_inspect_source,
+            vault::vault_inspect_covers,
+            vault::vault_generate_demo_covers,
+            vault::vault_hide_payload,
+            vault::vault_scan_shards,
+            vault::vault_inspect_shards,
+            vault::vault_export_session,
+            vault::vault_open_path,
+            vault_generate_password
+        ]);
+
+    #[cfg(any(target_os = "android", target_os = "ios"))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        get_clipboard_page,
+        get_image_preview,
+        get_link_icon,
+        set_favorite,
+        delete_clipboard_item,
+        copy_clipboard_item,
+        set_monitoring,
+        clear_unfavorited,
+        open_link,
+        open_document,
+        open_pdf_in_browser,
+        capture_mobile_clipboard
+    ]);
+
+    let app = builder
         .build(tauri::generate_context!())
         .expect("failed to build 莓用良品");
 

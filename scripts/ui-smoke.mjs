@@ -155,6 +155,16 @@ async function screenshot(fileName) {
   return path;
 }
 
+async function repoScreenshot(fileName, format = "png") {
+  const result = await cdp("Page.captureScreenshot", {
+    format,
+    captureBeyondViewport: false,
+  });
+  const path = join("docs", "images", fileName);
+  writeFileSync(path, Buffer.from(result.data, "base64"));
+  console.log("Feature screenshot:", path);
+}
+
 function count(selector) {
   return evaluate(`document.querySelectorAll(${JSON.stringify(selector)}).length`);
 }
@@ -251,6 +261,7 @@ async function main() {
   );
   await sleep(650);
   console.log("Screenshots:", await screenshot("useless-tools-home.png"));
+  await repoScreenshot("app.jpg", "jpeg");
 
   // Image category + preview dialog.
   await clickByText(".category-tab", "图片");
@@ -334,8 +345,18 @@ async function main() {
     (await text('.category-tab[aria-selected="true"] .category-count')) === "24",
     "all count stays 24",
   );
-  const favoriteCount = await text(".category-tabs .category-tab:last-child .category-count");
+  const favoriteCount = await evaluate(
+    `[...document.querySelectorAll(".category-tab")].find((tab) => tab.textContent.includes("收藏"))?.querySelector(".category-count")?.textContent.trim()`,
+  );
   assert(favoriteCount === "5", `favorite count should be 5, got ${favoriteCount}`);
+  const categoryLabels = await evaluate(
+    `[...document.querySelectorAll(".category-tab")].map((tab) => tab.querySelector("span")?.textContent.trim())`,
+  );
+  assert(
+    JSON.stringify(categoryLabels) ===
+      JSON.stringify(["全部", "收藏", "文本", "链接", "图片", "文档"]),
+    `favorite tab should follow the all tab, got ${JSON.stringify(categoryLabels)}`,
+  );
 
   // Rename favorite from the action button.
   await click('.clip-card button[aria-label="修改收藏名称"]');
@@ -523,9 +544,112 @@ async function main() {
     "only favorite records should remain after clearing",
   );
 
+  // PixelVault migration: same-page encrypt/decrypt mode switch and preserved form state.
+  await click('[data-testid="nav-vault"]');
+  await waitFor(`Boolean(document.querySelector('[data-testid="vault-page"]'))`, "vault page visible");
+  assert(
+    (await evaluate(`document.querySelector('[data-testid="vault-tab-encrypt"]').getAttribute("aria-selected")`)) === "true",
+    "encrypt tab starts selected",
+  );
+  const switchRect = await evaluate(`(() => {
+    const r = document.querySelector('.vault-mode-switch').getBoundingClientRect();
+    return { width: r.width, height: r.height };
+  })()`);
+  assert(switchRect.height < 44 && switchRect.width < 320, `mode switch should be compact, got ${JSON.stringify(switchRect)}`);
+  assert(
+    (await count('[data-testid="vault-dir-options"]')) === 0,
+    "gitignore and .git options hidden for single-file mode",
+  );
+  await click('[data-testid="vault-fill-encrypt-demo"]');
+  await waitFor(
+    `document.querySelector('[data-testid="vault-source-card"]') && !document.querySelector('[data-testid="vault-hide-submit"]').disabled`,
+    "encrypt demo populated",
+  );
+  await sleep(350);
+  await evaluate(`document.querySelector(".toast-close")?.click()`);
+  await sleep(80);
+  await repoScreenshot("vault-encrypt.png");
+
+  // Generate a random key: fills both fields, copies to clipboard, and can be regenerated.
+  await evaluate(`(() => {
+    window.__lastVaultKey = null;
+    navigator.clipboard.writeText = async (value) => { window.__lastVaultKey = value; };
+  })()`);
+  await click('[data-testid="vault-generate-password"]');
+  await waitFor(
+    `document.querySelector('[data-testid="vault-key-notice"]') &&
+     document.querySelector('[data-testid="vault-hide-password"]').value.length === 24`,
+    "generated key fills password fields",
+  );
+  const keyMatch = await evaluate(`(() => {
+    const first = document.querySelector('[data-testid="vault-hide-password"]').value;
+    const second = document.querySelector('[data-testid="vault-hide-confirm"]').value;
+    return first === second && first === window.__lastVaultKey && first.length === 24;
+  })()`);
+  assert(keyMatch, "generated key is copied to clipboard and fills both fields identically");
+  await evaluate(`document.querySelector('.vault-gen-key-btn').closest('.vault-card').scrollIntoView({ block: 'center' })`);
+  await sleep(120);
+  await evaluate(`document.querySelector('.toast-close')?.click()`);
+  await sleep(60);
+  await repoScreenshot("vault-generate-key.png");
+  await click('[data-testid="vault-generate-password"]');
+  await waitFor(`window.__lastVaultKey && document.querySelector('[data-testid="vault-hide-password"]').value === window.__lastVaultKey`, "second generated key updated");
+  await setInput('[data-testid="vault-hide-password"]', "berry vault · aurora 2026");
+  await setInput('[data-testid="vault-hide-confirm"]', "berry vault · aurora 2026");
+
+  await click('[data-testid="vault-hide-submit"]');
+  await waitFor(`Boolean(document.querySelector('[data-testid="vault-hide-result"]'))`, "multi-shard result");
+  const multiResultText = await text('[data-testid="vault-hide-result"]');
+  assert(multiResultText.includes("PNG 文件总计") && multiResultText.includes("藏入"), "result distinguishes PNG disk size and payload");
+
+  // Also exercise a 28 KB .docx into small adaptive auto-cover flow in browser preview.
+  await clickByText(".vault-chip-tabs button", "单个文档");
+  assert(
+    (await count('[data-testid="vault-dir-options"]')) === 0,
+    "switching to single-file mode hides directory-only options",
+  );
+  await evaluate(`document.querySelector('.vault-card')?.scrollIntoView({ block: "start" })`);
+  await sleep(120);
+  await repoScreenshot("vault-single-file.png");
+  await clickByText(".vault-card-action button", "清空");
+  await click('[data-testid="vault-source-drop"]');
+  await waitFor(`document.querySelector('[data-testid="vault-source-card"]')?.textContent.includes(".docx")`, "small docx selected");
+  await click('[data-testid="vault-hide-submit"]');
+  await waitFor(`document.querySelector('[data-testid="vault-hide-result"]')?.textContent.includes("已生成 1 张藏图")`, "small doc single shard result");
+
+  // Switch to decrypt with the top button and verify encrypt result stays mounted.
+  await click('[data-testid="vault-tab-decrypt"]');
+  await waitFor(
+    `document.querySelector('[data-testid="vault-tab-decrypt"]').getAttribute("aria-selected") === "true" &&
+     document.querySelector('[data-testid="vault-decrypt-pane"]')?.offsetParent !== null`,
+    "decrypt mode selected on same page",
+  );
+  await click('[data-testid="vault-tab-encrypt"]');
+  await waitFor(`document.querySelector('[data-testid="vault-hide-result"]')?.textContent.includes("已生成 1 张藏图")`, "encrypt result preserved across switch");
+  await click('[data-testid="vault-tab-decrypt"]');
+
+  await click('[data-testid="vault-fill-decrypt-demo"]');
+  await waitFor(`!document.querySelector('[data-testid="vault-decrypt-submit"]').disabled`, "decrypt group ready");
+  await click('[data-testid="vault-decrypt-submit"]');
+  await waitFor(`Boolean(document.querySelector('[data-testid="vault-inspect-result"]'))`, "decrypt preview loaded");
+  assert((await text(".vault-preview")).includes("AEAD 认证通过"), "decrypt preview shows AEAD verification");
+  await evaluate(`document.querySelector('[data-testid="vault-inspect-result"]').scrollIntoView({ block: "center" })`);
+  await sleep(180);
+  await evaluate(`document.querySelector(".toast-close")?.click()`);
+  await sleep(80);
+  await repoScreenshot("vault-decrypt.png");
+  await click('[data-testid="vault-export-submit"]');
+  await waitFor(`Boolean(document.querySelector('[data-testid="vault-export-result"]'))`, "export completed");
+
+  await click('[data-testid="nav-clipboard"]');
+  await waitFor(
+    `document.querySelector(".topbar h1")?.textContent.includes("都在这儿") && document.querySelectorAll(".clip-card").length > 0`,
+    "back to clipboard tool with state intact",
+  );
+
   assert(runtimeErrors.length === 0, `runtime errors: ${runtimeErrors.join(" | ")}`);
   console.log(
-    "UI smoke test passed: preview metadata, title replacement, card-click copy, top-center toast, normal/favorite delete, search, pagination, clear unfavorited.",
+    "UI smoke test passed: clipboard flows plus PixelVault encrypt/decrypt toggle, state preservation, small-doc shard, preview and export.",
   );
 }
 

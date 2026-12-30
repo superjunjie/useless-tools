@@ -23,11 +23,11 @@ interface CategoryConfig {
 
 const categories: CategoryConfig[] = [
   { key: "all", label: "全部", icon: HiOutlineSquares2X2 },
+  { key: "favorite", label: "收藏", icon: HiOutlineStar },
   { key: "text", label: "文本", icon: HiOutlineDocumentText },
   { key: "link", label: "链接", icon: HiOutlineLink },
   { key: "image", label: "图片", icon: HiOutlinePhoto },
   { key: "document", label: "文档", icon: HiOutlineFolder },
-  { key: "favorite", label: "收藏", icon: HiOutlineStar },
 ];
 
 export function CategoryTabs({ active, counts, onChange }: CategoryTabsProps) {
