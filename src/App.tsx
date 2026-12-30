@@ -25,6 +25,7 @@ import { SkeletonList } from "./components/SkeletonList";
 import { Toast } from "./components/Toast";
 import { Topbar } from "./components/Topbar";
 import { WindowControls } from "./components/WindowControls";
+import { PixelVaultPage } from "./components/vault/PixelVaultPage";
 import {
   captureMobileClipboard,
   clearUnfavorited,
@@ -52,6 +53,7 @@ import type {
   ClipboardPage,
   ToastMessage,
   ToastTone,
+  ToolKey,
 } from "./types";
 
 type ListMotion = "fade" | "next" | "prev";
@@ -111,6 +113,7 @@ function getListPeriodLabel(items: ClipboardItem[], now = Date.now()): string {
 }
 
 function App() {
+  const [activeTool, setActiveTool] = useState<ToolKey>("clipboard");
   const [category, setCategory] = useState<CategoryKey>("all");
   const [tabSelection, setTabSelection] = useState<CategoryKey>("all");
   const [listPhase, setListPhase] = useState<ListPhase>("idle");
@@ -660,9 +663,16 @@ function App() {
   return (
     <div className="app-shell">
       <WindowControls />
-      <Sidebar total={counts.all} mobile={androidRuntime} />
+      <Sidebar
+        total={counts.all}
+        mobile={androidRuntime}
+        activeTool={activeTool}
+        onSelectTool={setActiveTool}
+      />
 
       <main className="workspace">
+        {activeTool !== "vault" || androidRuntime ? (
+          <>
         <Topbar
           monitoring={monitoring}
           monitoringBusy={monitoringBusy}
@@ -843,6 +853,10 @@ function App() {
             </div>
           )}
         </section>
+          </>
+        ) : (
+          <PixelVaultPage onNotify={showToast} />
+        )}
       </main>
 
       {favoriteDialog && (

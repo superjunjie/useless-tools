@@ -259,6 +259,14 @@ button:focus:not(:focus-visible) {
   border-radius: 16px;
   background: transparent;
   text-align: left;
+  cursor: pointer;
+  transition:
+    background-color 160ms ease,
+    border-color 160ms ease;
+}
+
+.nav-item:hover:not(.is-active) {
+  background: rgba(255, 252, 249, 0.56);
 }
 
 .nav-item.is-active {

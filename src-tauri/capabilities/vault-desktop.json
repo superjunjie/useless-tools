@@ -1,0 +1,8 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "vault-desktop",
+  "description": "Desktop native file dialogs for the PixelVault tool",
+  "windows": ["main"],
+  "platforms": ["linux", "macOS", "windows"],
+  "permissions": ["dialog:default"]
+}
